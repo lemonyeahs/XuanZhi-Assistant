@@ -423,6 +423,46 @@
   border-bottom: 1px solid #eeeeee;
 }
 
+.agent-list-loading {
+  display: grid;
+  min-height: 62px;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 10px 8px;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #18181b;
+}
+
+.agent-list-loading .agent-card-spinner {
+  position: static;
+  width: 28px;
+  height: 28px;
+  border-color: #eff6ff;
+  color: #2563eb;
+}
+
+.agent-list-loading > span:last-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agent-list-loading .ant-typography {
+  overflow: hidden;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-list-loading .ant-typography-secondary {
+  color: #8b8b90;
+  font-size: 12px;
+}
+
 .assistant-agent-card {
   display: grid;
   width: 100%;

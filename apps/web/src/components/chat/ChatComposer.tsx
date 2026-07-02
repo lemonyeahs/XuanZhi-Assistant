@@ -35,7 +35,7 @@ export function ChatComposer({
 }: ChatComposerProps) {
   const renderFooter = (actionNode: ReactNode) => (
     <div className="sender-footer">
-      <div className="sender-command-bar" aria-label="OpenClaw 快捷指令">
+      <div className="sender-command-bar" aria-label="Agent 快捷指令">
         {commandItems.map((item) => (
           <Tooltip key={item.command} title={`${item.command} - ${item.label}`}>
             <button

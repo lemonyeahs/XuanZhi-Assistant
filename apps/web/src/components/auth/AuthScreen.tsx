@@ -5,6 +5,7 @@ import { Alert, Button, Checkbox, Input, toast } from '../ui';
 import { Icon } from '../ui/icons';
 import { BrandLockup } from '../brand/BrandLockup';
 import { ProductLogo } from './ProductLogo';
+import { ServerConnectionPanel } from './ServerConnectionPanel';
 import type { AuthMode } from '../../types/chat';
 
 type GatewayState = {
@@ -79,8 +80,8 @@ export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onR
         <div className="auth-visual">
           <ProductLogo />
           <div className="auth-intro">
-            <h2>小团队 OpenClaw 助手工作台</h2>
-            <p>使用团队用户名登录。后端会按用户名切换对应的 OpenClaw agent 和 workspace。</p>
+            <h2>玄知 Agent 工作台</h2>
+            <p>登录后进入你的专属 Agent。平台会通过一体机 Runtime 调度模型、文件和任务。</p>
           </div>
         </div>
 
@@ -91,10 +92,10 @@ export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onR
             <span className="auth-gateway-dot" aria-hidden="true" />
             <span>
               {gatewayStatus === 'online'
-                ? '后端与 OpenClaw 已连接'
+                ? '一体机 Runtime 已就绪'
                 : gatewayStatus === 'offline'
-                  ? '后端或 OpenClaw 未连接'
-                  : '正在检查后端连接'}
+                  ? '一体机 Runtime 暂不可用'
+                  : '正在检查一体机 Runtime'}
             </span>
             {onCheckGateway ? (
               <Button type="text" className="auth-gateway-retry" onClick={() => void onCheckGateway()}>
@@ -106,17 +107,19 @@ export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onR
           {gatewayStatus === 'offline' ? (
             <Alert
               type="warning"
-              message="登录前需要先启动玄知后端"
-              description={gatewayState?.detail ?? '前端会把 /api 请求代理到 127.0.0.1:3000。'}
+              message="登录前需要先启动玄知服务"
+              description={gatewayState?.detail ?? '请确认一体机 8080 入口和 Runtime 服务已经启动。'}
             />
           ) : null}
+
+          <ServerConnectionPanel onConnected={onCheckGateway} />
 
           <div className="auth-copy">
             <h1>{authMode === 'login' ? '用户名登录' : '创建团队用户'}</h1>
             <p>
               {authMode === 'login'
-                ? '登录页不选择 agent。进入后只显示当前用户绑定的 agent，避免团队成员之间串号。'
-                : '注册后首次进入会创建个人 agent，并进入初始化配置流程。'}
+                ? '登录页不选择 Agent。进入后只显示当前用户绑定的 Agent，避免团队成员之间串号。'
+                : '注册后会创建个人 Agent 记录，并进入初始化配置流程。'}
             </p>
           </div>
 
@@ -206,7 +209,7 @@ export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onR
             </div>
 
             <div className="auth-options">
-              <Checkbox defaultChecked>{authMode === 'login' ? '由后端切换我的 agent' : '注册后创建我的 agent'}</Checkbox>
+              <Checkbox defaultChecked>{authMode === 'login' ? '由平台切换我的 Agent' : '注册后创建我的 Agent'}</Checkbox>
               {authMode === 'login' ? (
                 <Button type="link" className="auth-link">
                   忘记密码请联系 main 管理员

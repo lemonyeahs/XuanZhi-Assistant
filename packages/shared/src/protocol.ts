@@ -290,6 +290,8 @@ export type LoginInput = {
 
 export type AgentStatus = 'offline' | 'idle' | 'running' | 'error';
 
+export type AgentRuntimeType = 'legacy-openclaw' | 'sidecar';
+
 export type AgentAccessRole = 'admin' | 'user';
 
 export type AgentIdentity = {
@@ -327,6 +329,14 @@ export type Agent = {
   id: string;
   userId: string;
   name: string;
+  runtimeType?: AgentRuntimeType;
+  templateId?: string;
+  hostId?: string | null;
+  containerId?: string | null;
+  containerName?: string | null;
+  volumeName?: string | null;
+  sidecarInternalUrl?: string | null;
+  sidecarUrl?: string | null;
   gatewayAgentId: string | null;
   workspace: string;
   sessionKey: string;

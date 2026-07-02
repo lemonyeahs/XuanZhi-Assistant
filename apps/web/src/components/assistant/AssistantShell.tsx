@@ -33,6 +33,7 @@ import { WorkspaceHeader } from './WorkspaceHeader';
 
 type AssistantShellProps = {
   currentUser: User;
+  initialAgent?: Agent;
   token: string;
   onLogout: () => void;
 };
@@ -76,11 +77,13 @@ function agentToSidebarItem(agent: Agent, tasks: Task[], taskAgentMap: Record<st
   };
 }
 
-export function AssistantShell({ currentUser, token, onLogout }: AssistantShellProps) {
+export function AssistantShell({ currentUser, initialAgent, token, onLogout }: AssistantShellProps) {
   const setupFlagKey = `${setupFlagPrefix}${currentUser.id}`;
   const [activeTaskId, setActiveTaskId] = useState<string>();
-  const [activeAgentId, setActiveAgentId] = useState(DEFAULT_AGENT_ID);
-  const [agents, setAgents] = useState<Agent[]>([]);
+  const [activeAgentId, setActiveAgentId] = useState(initialAgent?.id ?? DEFAULT_AGENT_ID);
+  const [agents, setAgents] = useState<Agent[]>(() => (initialAgent ? [initialAgent] : []));
+  const [workspaceInitializing, setWorkspaceInitializing] = useState(() => !initialAgent);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState<string>();
   const [pendingInitialSetup, setPendingInitialSetup] = useState(() => (
     window.localStorage.getItem(setupFlagKey) === '1'
   ));
@@ -105,6 +108,19 @@ export function AssistantShell({ currentUser, token, onLogout }: AssistantShellP
   const streamCleanupRef = useRef<(() => void) | undefined>(undefined);
   const streamGenerationRef = useRef(0);
   const conversationCreationInFlightRef = useRef(false);
+  const agentsRef = useRef<Agent[]>(agents);
+
+  useEffect(() => {
+    agentsRef.current = agents;
+  }, [agents]);
+
+  useEffect(() => {
+    if (!initialAgent) {
+      return;
+    }
+    setAgents((current) => upsertById(current, initialAgent));
+    setActiveAgentId((current) => (current === DEFAULT_AGENT_ID ? initialAgent.id : current));
+  }, [initialAgent]);
 
   const closeStream = useCallback(() => {
     streamGenerationRef.current += 1;
@@ -225,7 +241,7 @@ export function AssistantShell({ currentUser, token, onLogout }: AssistantShellP
       setActiveTaskId(taskId);
       setWorkspaceView('chat');
       try {
-        // 先加载任务快照再建立当前任务 SSE；创建新任务时会先进入这里，再发送首条消息触发 OpenClaw Agent。
+        // 先加载任务快照再建立当前任务 SSE；创建新任务时会先进入这里，再发送首条消息触发 Agent。
         await loadTaskSnapshot(taskId);
         if (streamGeneration !== streamGenerationRef.current) {
           return;
@@ -261,39 +277,38 @@ export function AssistantShell({ currentUser, token, onLogout }: AssistantShellP
     [applyStreamEvent, closeStream, loadTaskSnapshot, token],
   );
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadInitialData() {
-      try {
-        const [backendAgents, nextTasks] = await Promise.all([
-          agentApi.listAgents().catch(() => []),
-          taskApi.listTasks(),
-        ]);
-        if (cancelled) {
-          return;
-        }
-        const fallbackAgentId = backendAgents[0]?.id;
-        setAgents(backendAgents);
-        if (fallbackAgentId) {
-          setActiveAgentId((current) => (current === DEFAULT_AGENT_ID ? fallbackAgentId : current));
-        }
-        applyTaskList(nextTasks, fallbackAgentId);
-      } catch (error) {
-        if (!cancelled) {
-          toast.error(error instanceof Error ? error.message : '加载任务列表失败');
-        }
+  const loadInitialData = useCallback(async () => {
+    setWorkspaceInitializing(agentsRef.current.length === 0);
+    setWorkspaceLoadError(undefined);
+    try {
+      const [backendAgents, nextTasks] = await Promise.all([
+        agentApi.listAgents().catch(() => []),
+        taskApi.listTasks(),
+      ]);
+      const mergedAgents = initialAgent ? upsertById(backendAgents, initialAgent) : backendAgents;
+      const fallbackAgentId = mergedAgents[0]?.id;
+      setAgents(mergedAgents);
+      if (fallbackAgentId) {
+        setActiveAgentId((current) => (current === DEFAULT_AGENT_ID ? fallbackAgentId : current));
       }
+      applyTaskList(nextTasks, fallbackAgentId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '加载任务列表失败';
+      setWorkspaceLoadError(message);
+      toast.error(message);
+    } finally {
+      setWorkspaceInitializing(false);
     }
+  }, [applyTaskList, initialAgent]);
 
+  useEffect(() => {
     void loadInitialData();
     void loadFiles();
 
     return () => {
-      cancelled = true;
       closeStream();
     };
-  }, [applyTaskList, closeStream, loadFiles]);
+  }, [closeStream, loadFiles, loadInitialData]);
 
   const activeAgentTasks = useMemo(
     () => tasks.filter((task) => getTaskAgentId(task, taskAgentMap, activeAgentId) === activeAgentId),
@@ -356,7 +371,7 @@ export function AssistantShell({ currentUser, token, onLogout }: AssistantShellP
         }));
 
         if (task.id !== activeTaskId) {
-          // 新任务需要先打开详情并建立 SSE，再发送首条消息；OpenClaw Agent 会通过后端持续推送事件。
+          // 新任务需要先打开详情并建立 SSE，再发送首条消息；Agent 会通过后端持续推送事件。
           await openTask(task.id);
         }
 
@@ -367,7 +382,7 @@ export function AssistantShell({ currentUser, token, onLogout }: AssistantShellP
         );
         setMessagesByTask((current) => upsertTaskMessageRecordItem(current, task.id, createdMessage));
         setContextFiles([]);
-        // OpenClaw Gateway 的首轮事件可能早于浏览器完成 SSE 建连；这里主动刷新一次快照。
+        // Runtime 的首轮事件可能早于浏览器完成 SSE 建连；这里主动刷新一次快照。
         await loadTaskSnapshot(task.id);
         await refreshTasks(task.agentId ?? activeAgentId);
         setWorkspaceView('chat');
@@ -382,7 +397,7 @@ export function AssistantShell({ currentUser, token, onLogout }: AssistantShellP
   const submitCommand = useCallback(
     (command: ComposerCommand) => {
       if (command === '/reset soft') {
-        const confirmed = window.confirm('确定要向当前 OpenClaw 会话发送 /reset soft 吗？这会保留转录记录，并重建后端运行上下文。');
+        const confirmed = window.confirm('确定要向当前 Agent 会话发送 /reset soft 吗？这会保留转录记录，并重建后端运行上下文。');
         if (!confirmed) {
           return;
         }
@@ -650,6 +665,7 @@ export function AssistantShell({ currentUser, token, onLogout }: AssistantShellP
   const isFileSpace = workspaceView === 'file';
   const isTeamSpace = workspaceView === 'team';
   const activeWorkspace: WorkspaceKey = isTeamSpace ? 'team' : isFileSpace ? 'file' : 'chat';
+  const hasNoAgentAfterLoad = !workspaceInitializing && agents.length === 0;
 
   return (
     <main className={`assistant-shell ${sidebarCollapsed ? 'is-sidebar-collapsed' : ''}`}>
@@ -662,6 +678,7 @@ export function AssistantShell({ currentUser, token, onLogout }: AssistantShellP
         currentUser={currentUser}
         activeFileCategory={activeFileCategory}
         fileCounts={fileCounts}
+        agentsLoading={workspaceInitializing && agents.length === 0}
         tasks={activeAgentTasks.filter((task) => !isMainTask(task))}
         canCreateConversation={Boolean(activeAgentId && activeAgentId !== DEFAULT_AGENT_ID)}
         onActiveChange={(taskId) => void openTask(taskId)}
@@ -684,7 +701,30 @@ export function AssistantShell({ currentUser, token, onLogout }: AssistantShellP
         )}
 
         <div className={`workspace-body ${isFileSpace ? 'is-file' : isTeamSpace ? 'is-team' : isChatting ? 'is-task' : ''}`}>
-          {isFileSpace ? (
+          {workspaceInitializing && agents.length === 0 ? (
+            <section className="workspace-runtime-state" aria-live="polite">
+              <span className="workspace-runtime-state-icon">
+                <Icon name="loader" />
+              </span>
+              <div>
+                <h2>正在加载你的 Agent</h2>
+                <p>正在读取账号绑定、对话列表和运行时状态，完成后会自动进入工作台。</p>
+              </div>
+            </section>
+          ) : hasNoAgentAfterLoad ? (
+            <section className="workspace-runtime-state is-error" aria-live="polite">
+              <span className="workspace-runtime-state-icon">
+                <Icon name="tool" />
+              </span>
+              <div>
+                <h2>还没有可用的 Agent</h2>
+                <p>{workspaceLoadError || '后端正在准备默认 Agent，请重新加载一次工作台。'}</p>
+                <button type="button" onClick={() => void loadInitialData()}>
+                  重新加载
+                </button>
+              </div>
+            </section>
+          ) : isFileSpace ? (
             <FileSpacePage
               activeAgentId={activeAgentId}
               activeCategory={activeFileCategory}

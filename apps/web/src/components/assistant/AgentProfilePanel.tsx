@@ -25,7 +25,7 @@ function fileSummary(file: OpenClawProfileFile) {
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#') && !line.startsWith('---'))
     .slice(0, 2);
-  return lines.join(' · ') || '已写入 OpenClaw workspace';
+  return lines.join(' · ') || '已写入 Agent 工作区';
 }
 
 export function AgentProfilePanel({ currentUserId, isAdmin }: AgentProfilePanelProps) {
@@ -57,7 +57,7 @@ export function AgentProfilePanel({ currentUserId, isAdmin }: AgentProfilePanelP
       const profile = await agentApi.getOpenClawAgentProfile(agentId);
       setOpenClawProfiles((current) => ({ ...current, [agentId]: profile }));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '读取 OpenClaw 配置失败');
+      toast.error(err instanceof Error ? err.message : '读取 Agent 配置失败');
     } finally {
       setOpenClawLoading((current) => ({ ...current, [agentId]: false }));
     }
@@ -149,7 +149,7 @@ export function AgentProfilePanel({ currentUserId, isAdmin }: AgentProfilePanelP
               <div className="openclaw-profile-status-main">
                 <span className={`openclaw-profile-dot ${readyFileCount === 0 ? 'is-empty' : readyFileCount === files.length ? 'is-ready' : 'is-partial'}`} />
                 <div>
-                  <Text strong>OpenClaw 启动上下文</Text>
+                  <Text strong>Agent 启动上下文</Text>
                   <Text type="secondary">
                     {openClawLoading[agent.id]
                       ? '正在读取 workspace 文件...'

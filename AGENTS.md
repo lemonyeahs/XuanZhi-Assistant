@@ -137,3 +137,45 @@ corepack.cmd pnpm test
 - `unauthorized: gateway token missing`：`OPENCLAW_PASSWORD` 未配置或 token 无效。
 - `origin not allowed`：OpenClaw Gateway 的 origin 白名单不允许当前来源。
 - `WebSocket connection timeout`：确认 OpenClaw Gateway 已启动，且 Windows 能访问 `127.0.0.1:18789`。
+
+## 外部 Linux 主机访问约定
+
+当用户提到“另外一个主机”“Linux 主机”“服务器”“edgexpert-1200”或“操作另外一个主机”时，默认指以下直连服务器：
+
+```text
+主机名：edgexpert-1200
+系统：Ubuntu 24.04.4 LTS / arm64
+有线直连 IP：192.168.50.2
+SSH 用户名：xuanzhi
+Windows 侧 SSH 私钥：C:\Users\lin123\.ssh\id_ed25519
+```
+
+Windows 本机有线口配置：
+
+```text
+网卡：Ethernet 2
+IP：192.168.50.1/24
+```
+
+常用连接命令：
+
+```powershell
+ssh xuanzhi@192.168.50.2
+```
+
+已确认可用服务：
+
+```text
+SSH：192.168.50.2:22
+vLLM / OpenAI-compatible API：http://192.168.50.2:8000/v1
+模型名：Qwen3.6-35B-A3B-NVFP4
+OpenClaw Gateway 宿主机服务：ws://192.168.50.2:18789
+Clash/代理端口：127.0.0.1:7897（位于 Linux 主机本机）
+```
+
+安全约定：
+
+- 不要在文档中记录 Linux 登录密码。
+- 不要直接升级或覆盖宿主机现有 OpenClaw：`/usr/lib/node_modules/openclaw`、`~/.npm-global/lib/node_modules/openclaw`、`~/.openclaw`。
+- 不要占用宿主机现有 OpenClaw Gateway 端口 `18789`；容器测试优先使用 `18790` 或 Docker 内网。
+- 涉及 Docker、systemd、npm 全局安装、服务重启前，先说明影响范围并确认不会破坏现有服务。

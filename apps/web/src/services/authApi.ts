@@ -29,3 +29,16 @@ export function logout() {
 export function gatewayStatus() {
   return authFetch<{ status: string; health: string; lastError: string | null }>('/api/gateway/status');
 }
+
+export function deviceInfo() {
+  return authFetch<{
+    runtime: {
+      mode: 'legacy-openclaw' | 'sidecar';
+      sidecarUrl: string | null;
+    };
+    gateway: {
+      enabled: boolean;
+      url: string | null;
+    };
+  }>('/api/device/info');
+}

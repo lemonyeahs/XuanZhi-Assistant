@@ -5,6 +5,10 @@ import type { MemoryStore } from '../repositories/memoryStore.js';
 export function createAgentService(store: MemoryStore) {
   return {
     createAgent(userId: string, name: string, opts?: {
+      runtimeType?: Agent['runtimeType'];
+      templateId?: string;
+      containerId?: string | null;
+      sidecarUrl?: string | null;
       profile?: Agent['profile'];
       emoji?: string;
       model?: string;
@@ -22,7 +26,14 @@ export function createAgentService(store: MemoryStore) {
       return store.getAgentByUserId(userId);
     },
 
-    ensureAgent(userId: string, name: string, opts?: { workspace?: string; gatewayAgentId?: string }) {
+    ensureAgent(userId: string, name: string, opts?: {
+      workspace?: string;
+      gatewayAgentId?: string;
+      runtimeType?: Agent['runtimeType'];
+      templateId?: string;
+      containerId?: string | null;
+      sidecarUrl?: string | null;
+    }) {
       const existing = store.getAgentByUserId(userId);
       if (existing) return existing;
       return store.createAgent({ userId, name, ...opts });
@@ -42,6 +53,15 @@ export function createAgentService(store: MemoryStore) {
 
     updateAgentProfile(agentId: string, profile: Agent['profile']) {
       return store.updateAgentProfile(agentId, profile);
+    },
+
+    updateAgentRuntimeInfo(agentId: string, input: {
+      runtimeType?: Agent['runtimeType'];
+      templateId?: string;
+      containerId?: string | null;
+      sidecarUrl?: string | null;
+    }) {
+      return store.updateAgentRuntimeInfo(agentId, input);
     },
   };
 }

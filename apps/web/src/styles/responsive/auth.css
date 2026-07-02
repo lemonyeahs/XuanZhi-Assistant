@@ -49,6 +49,18 @@
     justify-self: start;
   }
 
+  .server-connect-heading {
+    display: grid;
+  }
+
+  .server-connect-state {
+    justify-self: start;
+  }
+
+  .server-connect-presets {
+    grid-template-columns: 1fr;
+  }
+
   .auth-copy {
     margin-top: 22px;
   }

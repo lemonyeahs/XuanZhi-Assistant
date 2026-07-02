@@ -12,7 +12,7 @@ export function buildApp(config?: AppConfig) {
   });
   const dependencies = createAppDependencies(config);
 
-  registerCors(app);
+  registerCors(app, config?.cors.origin);
   registerRoutes(app, dependencies);
 
   return app;

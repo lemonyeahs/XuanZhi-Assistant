@@ -1,0 +1,32 @@
+{
+  "id": "openclaw-standard",
+  "name": "OpenClaw 标准版",
+  "runtimeType": "openclaw",
+  "version": "2026.6.10-baseline",
+  "image": "xuanzhi/agent-openclaw:2026.6.10-baseline",
+  "architectures": ["linux/arm64", "linux/amd64"],
+  "sidecarProtocolVersion": 1,
+  "category": "general-agent",
+  "capabilities": ["chat", "sessions", "files", "skills"],
+  "resourcePolicy": {
+    "minCpu": 1,
+    "maxCpu": 4,
+    "minMemoryMb": 1024,
+    "maxMemoryMb": 8192,
+    "diskQuotaGb": 20,
+    "gpuMode": "none"
+  },
+  "modelPolicy": {
+    "supportsLocal": true,
+    "supportsApi": true,
+    "defaultProvider": "local-vllm"
+  },
+  "skillPolicy": {
+    "supportsHotInstall": false,
+    "requiresRestartAfterInstall": true
+  },
+  "networkPolicy": {
+    "mode": "limited",
+    "notes": "Runtime should access model endpoints and approved package sources only."
+  }
+}

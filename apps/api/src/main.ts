@@ -17,8 +17,11 @@ getOpenClawClient().configure({
   scopes: config.openclaw.scopes,
 });
 
-// Start the persistent OpenClaw Gateway connection (non-blocking)
-getOpenClawClient().start();
+// Start the legacy OpenClaw Gateway connection only when enabled. Sidecar
+// runtimes do not need the platform API to keep a host Gateway connection open.
+if (config.openclaw.autoStart) {
+  getOpenClawClient().start();
+}
 
 const app = buildApp(config);
 

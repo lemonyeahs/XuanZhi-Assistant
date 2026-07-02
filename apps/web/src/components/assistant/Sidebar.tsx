@@ -15,6 +15,7 @@ type SidebarProps = {
   currentUser: User;
   activeFileCategory: FileAssetCategory | 'all';
   fileCounts: Record<FileAssetCategory | 'all', number>;
+  agentsLoading?: boolean;
   tasks: Task[];
   canCreateConversation: boolean;
   onActiveChange: (taskId: string) => void;
@@ -229,6 +230,7 @@ export function Sidebar({
   currentUser,
   activeFileCategory,
   fileCounts,
+  agentsLoading = false,
   tasks,
   canCreateConversation,
   onActiveChange,
@@ -376,6 +378,17 @@ export function Sidebar({
                 </Button>
               ) : null}
             </div>
+              {agentsLoading ? (
+                <div className="agent-list-loading" aria-live="polite">
+                  <span className="agent-card-spinner">
+                    <Icon name="loader" />
+                  </span>
+                  <span>
+                    <Text strong>正在加载 Agent</Text>
+                    <Text type="secondary">读取账号绑定和运行时状态</Text>
+                  </span>
+                </div>
+              ) : null}
 
             <div className="agent-list" aria-label="Agent 列表" data-has-active-task={hasActiveTask ? 'true' : 'false'}>
               {agentItems.map((agent) => {

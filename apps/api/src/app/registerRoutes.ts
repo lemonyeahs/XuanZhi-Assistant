@@ -7,6 +7,7 @@ import { registerApprovalRoutes } from '../routes/approvalRoutes.js';
 import { registerArtifactRoutes } from '../routes/artifactRoutes.js';
 import { registerAuthRoutes } from '../routes/authRoutes.js';
 import { registerEventRoutes } from '../routes/eventRoutes.js';
+import { registerDeviceRoutes } from '../routes/deviceRoutes.js';
 import { registerFileRoutes } from '../routes/fileRoutes.js';
 import { registerGatewayRoutes } from '../routes/gatewayRoutes.js';
 import { registerMessageRoutes } from '../routes/messageRoutes.js';
@@ -18,6 +19,7 @@ import { registerTaskRoutes } from '../routes/taskRoutes.js';
 
 export function registerRoutes(app: FastifyInstance, dependencies: AppDependencies) {
   registerAuthRoutes(app, dependencies);
+  registerDeviceRoutes(app, dependencies);
   registerAgentRoutes(app, dependencies);
   registerAdminRoutes(app, dependencies);
   registerTaskRoutes(app, dependencies);

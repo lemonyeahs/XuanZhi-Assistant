@@ -115,3 +115,69 @@
   margin: 0 auto;
   overflow: visible;
 }
+
+.workspace-runtime-state {
+  display: flex;
+  width: min(520px, 100%);
+  min-height: 260px;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin: 96px auto 0;
+  color: #172033;
+}
+
+.workspace-runtime-state-icon {
+  display: inline-flex;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.workspace-runtime-state-icon .ui-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.workspace-runtime-state h2 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.workspace-runtime-state p {
+  max-width: 420px;
+  margin: 0;
+  color: #64748b;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.workspace-runtime-state button {
+  height: 34px;
+  margin-top: 16px;
+  padding: 0 14px;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #2563eb;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.workspace-runtime-state button:hover {
+  background: #eff6ff;
+}
+
+.workspace-runtime-state.is-error .workspace-runtime-state-icon {
+  border-color: #fee2e2;
+  background: #fff1f2;
+  color: #e11d48;
+}

@@ -297,6 +297,7 @@ export class MemoryStore {
     parentMessageId?: string;
     status?: Message['status'];
     toolCalls?: Message['toolCalls'];
+    planSteps?: MessagePlanStep[];
   }) {
     const message: Message = {
       id: `msg_${randomUUID()}`,
@@ -308,6 +309,7 @@ export class MemoryStore {
       parentMessageId: input.parentMessageId,
       status: input.status,
       toolCalls: input.toolCalls,
+      planSteps: input.planSteps,
       createdAt: nowIso(),
     };
     this.messages.set(input.taskId, [...(this.messages.get(input.taskId) ?? []), message]);
@@ -457,6 +459,14 @@ export class MemoryStore {
   createAgent(input: {
     userId: string;
     name: string;
+    runtimeType?: Agent['runtimeType'];
+    templateId?: string;
+    hostId?: string | null;
+    containerId?: string | null;
+    containerName?: string | null;
+    volumeName?: string | null;
+    sidecarInternalUrl?: string | null;
+    sidecarUrl?: string | null;
     gatewayAgentId?: string;
     workspace?: string;
     profile?: Agent['profile'];
@@ -468,6 +478,14 @@ export class MemoryStore {
       id,
       userId: input.userId,
       name: input.name,
+      runtimeType: input.runtimeType ?? (input.sidecarUrl ? 'sidecar' : 'legacy-openclaw'),
+      templateId: input.templateId,
+      hostId: input.hostId ?? null,
+      containerId: input.containerId ?? null,
+      containerName: input.containerName ?? null,
+      volumeName: input.volumeName ?? null,
+      sidecarInternalUrl: input.sidecarInternalUrl ?? null,
+      sidecarUrl: input.sidecarUrl ?? null,
       gatewayAgentId: input.gatewayAgentId ?? null,
       workspace: input.workspace ?? '',
       sessionKey: `xuanzhi:session:${id}`,
@@ -497,6 +515,34 @@ export class MemoryStore {
       ...agent,
       gatewayAgentId,
       workspace,
+      updatedAt: nowIso(),
+    };
+    this.agents.set(agentId, updated);
+    return updated;
+  }
+
+  updateAgentRuntimeInfo(agentId: string, input: {
+    runtimeType?: Agent['runtimeType'];
+    templateId?: string;
+    hostId?: string | null;
+    containerId?: string | null;
+    containerName?: string | null;
+    volumeName?: string | null;
+    sidecarInternalUrl?: string | null;
+    sidecarUrl?: string | null;
+  }) {
+    const agent = this.agents.get(agentId);
+    if (!agent) return undefined;
+    const updated: Agent = {
+      ...agent,
+      runtimeType: input.runtimeType ?? agent.runtimeType,
+      templateId: input.templateId ?? agent.templateId,
+      hostId: input.hostId ?? agent.hostId,
+      containerId: input.containerId ?? agent.containerId,
+      containerName: input.containerName ?? agent.containerName,
+      volumeName: input.volumeName ?? agent.volumeName,
+      sidecarInternalUrl: input.sidecarInternalUrl ?? agent.sidecarInternalUrl,
+      sidecarUrl: input.sidecarUrl ?? agent.sidecarUrl,
       updatedAt: nowIso(),
     };
     this.agents.set(agentId, updated);

@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1
+
+FROM ghcr.io/openclaw/openclaw:2026.6.10
+
+USER root
+
+WORKDIR /app
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends tini \
+  && rm -rf /var/lib/apt/lists/* \
+  && mkdir -p /app/sidecar /workspace \
+  && chown -R node:node /app /workspace
+
+COPY --chown=node:node sidecar /app/sidecar
+COPY --chown=node:node start.sh /app/start.sh
+COPY --chown=node:node agent.json /app/agent.json
+
+RUN chmod +x /app/start.sh
+
+USER node
+
+ENV HOME=/workspace
+ENV WORKSPACE=/workspace
+ENV OPENCLAW_GATEWAY_HOST=127.0.0.1
+ENV OPENCLAW_GATEWAY_PORT=18789
+ENV SIDECAR_HOST=0.0.0.0
+ENV SIDECAR_PORT=8787
+ENV MODEL_BASE_URL=http://host.docker.internal:8000/v1
+ENV MODEL_NAME=Qwen3.6-35B-A3B-NVFP4
+ENV MODEL_PROVIDER=vllm
+
+VOLUME ["/workspace"]
+EXPOSE 8787
+
+ENTRYPOINT ["tini", "--"]
+CMD ["/app/start.sh"]

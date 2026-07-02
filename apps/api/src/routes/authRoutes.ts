@@ -10,9 +10,14 @@ function defaultAgentName(username: string) {
 
 function defaultAgentOptions(username: string) {
   const workspace = createXuanzhiWorkspacePath(username);
+  const runtimeDefaults = {
+    workspace,
+    runtimeType: 'sidecar' as const,
+    templateId: 'openclaw-standard',
+  };
   return username === 'main'
-    ? { workspace, gatewayAgentId: 'main' }
-    : { workspace };
+    ? { ...runtimeDefaults, gatewayAgentId: 'main' }
+    : runtimeDefaults;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, dependencies: AppDependencies) {

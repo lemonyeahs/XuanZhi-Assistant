@@ -1,0 +1,122 @@
+name: xuanzhi-platform
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    depends_on:
+      - web
+      - api
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/xuanzhi.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - platform-net
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    image: xuanzhi/web:dev
+    networks:
+      - platform-net
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    image: xuanzhi/api:dev
+    depends_on:
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_started
+      openclaw-sidecar:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      XUANZHI_API_TOKEN: ${XUANZHI_API_TOKEN:-dev-token}
+      XUANZHI_CORS_ORIGIN: ${XUANZHI_CORS_ORIGIN:-*}
+      XUANZHI_DEVICE_NAME: ${XUANZHI_DEVICE_NAME:-玄知服务器}
+      XUANZHI_DEVICE_ID: ${XUANZHI_DEVICE_ID:-edgexpert-1200}
+      XUANZHI_PUBLIC_BASE_URL: ${XUANZHI_PUBLIC_BASE_URL:-http://localhost:8080}
+      XUANZHI_DEPLOYMENT_MODE: ${XUANZHI_DEPLOYMENT_MODE:-server}
+      OPENCLAW_WS_URL: ${OPENCLAW_WS_URL-}
+      OPENCLAW_PASSWORD: ${OPENCLAW_PASSWORD:-}
+      OPENCLAW_AUTO_START: ${OPENCLAW_AUTO_START:-false}
+      OPENCLAW_REQUEST_TIMEOUT: ${OPENCLAW_REQUEST_TIMEOUT:-30000}
+      OPENCLAW_DEVICE_IDENTITY_PATH: /data/openclaw-device.json
+      XUANZHI_MODEL_PROVIDER_TYPE: ${XUANZHI_MODEL_PROVIDER_TYPE:-openai-compatible}
+      XUANZHI_MODEL_BASE_URL: ${XUANZHI_MODEL_BASE_URL:-http://host.docker.internal:8000/v1}
+      XUANZHI_MODEL_NAME: ${XUANZHI_MODEL_NAME:-Qwen3.6-35B-A3B-NVFP4}
+      XUANZHI_RUNTIME_CONTAINERS: ${XUANZHI_RUNTIME_CONTAINERS:-true}
+      XUANZHI_RUNTIME_DEFAULT: ${XUANZHI_RUNTIME_DEFAULT:-sidecar}
+      XUANZHI_AGENT_SIDECAR_URL: ${XUANZHI_AGENT_SIDECAR_URL:-http://openclaw-sidecar:8787}
+      XUANZHI_SIDECAR_REQUEST_TIMEOUT: ${XUANZHI_SIDECAR_REQUEST_TIMEOUT:-30000}
+      DATABASE_URL: postgres://xuanzhi:${POSTGRES_PASSWORD:-xuanzhi-dev}@postgres:5432/xuanzhi
+      REDIS_URL: redis://redis:6379
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - api-data:/data
+    networks:
+      - platform-net
+      - agent-net
+
+  openclaw-sidecar:
+    build:
+      context: ../templates/openclaw
+      dockerfile: Dockerfile
+    image: xuanzhi/agent-openclaw:2026.6.10-baseline
+    environment:
+      WORKSPACE: /workspace
+      MODEL_PROVIDER: ${XUANZHI_MODEL_PROVIDER_TYPE:-vllm}
+      MODEL_BASE_URL: ${XUANZHI_MODEL_BASE_URL:-http://host.docker.internal:8000/v1}
+      MODEL_NAME: ${XUANZHI_MODEL_NAME:-Qwen3.6-35B-A3B-NVFP4}
+      MODEL_API_KEY: ${XUANZHI_MODEL_API_KEY:-EMPTY}
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_SIDECAR_TOKEN:-xuanzhi-sidecar-dev-token}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - openclaw-sidecar-workspace:/workspace
+    networks:
+      - agent-net
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: xuanzhi
+      POSTGRES_USER: xuanzhi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-xuanzhi-dev}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - platform-net
+
+  redis:
+    image: redis:7
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    networks:
+      - platform-net
+
+networks:
+  platform-net:
+    driver: bridge
+  agent-net:
+    driver: bridge
+
+volumes:
+  api-data:
+  openclaw-sidecar-workspace:
+  postgres-data:
+  redis-data:

@@ -1,9 +1,8 @@
 import type { Message, Task } from '@xuanzhi/shared/protocol';
 
-import { getOpenClawClient } from '../agents/openclawClient.js';
-import { runOpenClawSession } from '../agents/agentRunner.js';
 import type { MemoryStore } from '../repositories/memoryStore.js';
 import type { StreamHub } from '../realtime/streamHub.js';
+import type { AgentOrchestrator } from '../runtime/agentOrchestrator.js';
 import type { FileAssetService } from './fileAssetService.js';
 import { toolCallToPlanStep } from './sessionService.js';
 import type { SessionService } from './sessionService.js';
@@ -11,6 +10,7 @@ import type { SessionService } from './sessionService.js';
 export function createMessageService(
   store: MemoryStore,
   stream: StreamHub,
+  orchestrator: AgentOrchestrator,
   sessionService?: SessionService,
   fileService?: FileAssetService,
 ) {
@@ -340,9 +340,8 @@ export function createMessageService(
       });
       stream.broadcast(activeTask.id, { type: 'message.created', data: message });
 
-      // 所有消息走 OpenClaw Gateway Agent
+      // Runtime dispatch is handled by AgentOrchestrator.
       if (message.role === 'user') {
-        const client = getOpenClawClient();
         const agent = activeTask.agentId ? store.getAgent(activeTask.agentId) : store.getAgentByUserId(activeTask.userId);
         const contextText = input.contextFileIds?.length && fileService
           ? fileService.buildContextText(activeTask.userId, input.contextFileIds)
@@ -356,38 +355,13 @@ export function createMessageService(
           fileService.recordUsedInChat(activeTask.userId, input.contextFileIds, activeTask.id);
         }
 
-        if (client.isConnected()) {
-          const isFollowup = !!agent?.gatewayAgentId;
-          runAgent(activeTask, queueKey, () =>
-            runOpenClawSession(
-              activeTask,
-              runtimeContent,
-              store,
-              stream,
-              fileService,
-              isFollowup,
-              message.id,
-              sessionService,
-            ),
-          );
-        } else {
-          // OpenClaw 未连接，先触发连接再执行
-          runAgent(activeTask, queueKey, async () => {
-            await client.connect();
-            const freshAgent = activeTask.agentId ? store.getAgent(activeTask.agentId) : store.getAgentByUserId(activeTask.userId);
-            const isFollowup = !!freshAgent?.gatewayAgentId;
-            await runOpenClawSession(
-              activeTask,
-              runtimeContent,
-              store,
-              stream,
-              fileService,
-              isFollowup,
-              message.id,
-              sessionService,
-            );
-          });
-        }
+        const isFollowup = !!agent?.gatewayAgentId || !!activeTask.sessionKey;
+        runAgent(activeTask, queueKey, () => orchestrator.runAgent({
+          task: activeTask,
+          content: runtimeContent,
+          parentMessageId: message.id,
+          isFollowup,
+        }));
       }
 
       return message;

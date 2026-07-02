@@ -90,7 +90,7 @@ export function AgentCreatePage({
   const [profile, setProfile] = useState<XuanzhiAgentProfile>(() => createDefaultProfile(isAdmin, existingAgent));
   const [saving, setSaving] = useState(false);
 
-  const workspaceName = existingAgent?.workspace || '由后端在 OpenClaw 中分配';
+  const workspaceName = existingAgent?.workspace || '由平台在 Agent Runtime 中分配';
   const isInitialSetup = !existingAgent?.profile;
 
   const updateIdentity = (patch: Partial<XuanzhiAgentProfile['identity']>) => {
@@ -163,7 +163,7 @@ export function AgentCreatePage({
         <header className="agent-wizard-header">
           <h1>{isInitialSetup ? '初始化你的专属 Agent' : '编辑 Agent 信息'}</h1>
           <Text type="secondary">
-            这些信息会写入当前用户的独立 workspace，帮助 OpenClaw 在对话中保持身份、领域和风格偏好。
+            这些信息会写入当前用户的独立工作区，帮助 Agent 在对话中保持身份、领域和风格偏好。
           </Text>
         </header>
 

@@ -1,10 +1,118 @@
 import { getAuthToken } from '../stores/authStore';
 
+type RuntimeConfig = {
+  apiBaseUrl?: string;
+};
+
+export type DeviceInfo = {
+  name: string;
+  deviceId: string;
+  version: string;
+  apiBaseUrl: string;
+  deploymentMode: string;
+  features: {
+    pwa: boolean;
+    desktopShell: boolean;
+    runtimeContainers: boolean;
+  };
+  modelProvider: {
+    type: string;
+    baseUrl: string;
+    model: string;
+  };
+  runtime: {
+    mode: 'legacy-openclaw' | 'sidecar';
+    containers: boolean;
+    sidecarUrl: string | null;
+    sidecarRequestTimeoutMs: number;
+  };
+  gateway: {
+    type: string;
+    enabled: boolean;
+    url: string | null;
+  };
+};
+
+declare global {
+  interface Window {
+    __XUANZHI_RUNTIME_CONFIG__?: RuntimeConfig;
+  }
+}
+
+let runtimeConfigPromise: Promise<RuntimeConfig> | undefined;
+
 // 留空时走 Vite dev proxy 或同源部署；配置 VITE_API_BASE_URL 后可指向独立 API 服务。
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? '';
+const buildTimeApiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? '';
+const apiBaseUrlStorageKey = 'xuanzhi.connection.apiBaseUrl';
+
+function normalizeApiBaseUrl(value: unknown) {
+  return typeof value === 'string' ? value.replace(/\/+$/, '') : '';
+}
+
+function getInjectedApiBaseUrl() {
+  return normalizeApiBaseUrl(window.__XUANZHI_RUNTIME_CONFIG__?.apiBaseUrl);
+}
+
+export function getStoredApiBaseUrl() {
+  return normalizeApiBaseUrl(window.localStorage.getItem(apiBaseUrlStorageKey));
+}
+
+export function setStoredApiBaseUrl(value: string) {
+  const normalized = normalizeApiBaseUrl(value);
+  if (normalized) {
+    window.localStorage.setItem(apiBaseUrlStorageKey, normalized);
+  } else {
+    window.localStorage.removeItem(apiBaseUrlStorageKey);
+  }
+  runtimeConfigPromise = undefined;
+  window.dispatchEvent(new CustomEvent('xuanzhi:api-base-url-changed'));
+}
+
+async function loadRuntimeConfig() {
+  if (!runtimeConfigPromise) {
+    runtimeConfigPromise = fetch('/runtime-config.json', { cache: 'no-store' })
+      .then((response) => (response.ok ? response.json() as Promise<RuntimeConfig> : {}))
+      .catch(() => ({}));
+  }
+  return runtimeConfigPromise;
+}
+
+export async function resolveApiBaseUrl() {
+  const injected = getInjectedApiBaseUrl();
+  if (injected) {
+    return injected;
+  }
+
+  const stored = getStoredApiBaseUrl();
+  if (stored) {
+    return stored;
+  }
+
+  const runtimeConfig = await loadRuntimeConfig();
+  const runtimeApiBaseUrl = normalizeApiBaseUrl(runtimeConfig.apiBaseUrl);
+  if (runtimeApiBaseUrl) {
+    return runtimeApiBaseUrl;
+  }
+
+  return normalizeApiBaseUrl(buildTimeApiBaseUrl);
+}
 
 export function apiUrl(path: string) {
-  return `${apiBaseUrl}${path}`;
+  const injected = getInjectedApiBaseUrl();
+  const stored = getStoredApiBaseUrl();
+  const baseUrl = injected || stored || normalizeApiBaseUrl(buildTimeApiBaseUrl);
+  return `${baseUrl}${path}`;
+}
+
+export async function fetchDeviceInfo(baseUrl: string) {
+  const normalized = normalizeApiBaseUrl(baseUrl);
+  const response = await fetch(`${normalized}/.well-known/xuanzhi-device`, {
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    throw new ApiError('无法读取服务器设备信息', response.status);
+  }
+  return response.json() as Promise<DeviceInfo>;
 }
 
 export class ApiError extends Error {
@@ -42,7 +150,8 @@ export async function authFetch<T>(path: string, init: RequestInit = {}) {
 
   let response: Response;
   try {
-    response = await fetch(apiUrl(path), {
+    const baseUrl = await resolveApiBaseUrl();
+    response = await fetch(`${baseUrl}${path}`, {
       ...init,
       headers,
     });

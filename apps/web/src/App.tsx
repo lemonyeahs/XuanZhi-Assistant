@@ -7,7 +7,7 @@ import { AuthScreen } from './components/auth/AuthScreen';
 import { Spinner, Toaster, toast } from './components/ui';
 import * as authApi from './services/authApi';
 import { clearAuthToken, getAuthToken, persistLogin } from './stores/authStore';
-import type { User } from './types/protocol';
+import type { Agent, User } from './types/protocol';
 
 const setupFlagPrefix = 'xuanzhi.agentSetup.pending.';
 
@@ -17,6 +17,7 @@ function markPendingAgentSetup(userId: string) {
 
 function App() {
   const [currentUser, setCurrentUser] = useState<User>();
+  const [currentAgent, setCurrentAgent] = useState<Agent>();
   const [token, setToken] = useState(() => getAuthToken() ?? '');
   const [checkingSession, setCheckingSession] = useState(Boolean(token));
   const [authLoading, setAuthLoading] = useState(false);
@@ -28,10 +29,10 @@ function App() {
   const checkGateway = useCallback(async () => {
     setGatewayState({ status: 'checking' });
     try {
-      const status = await authApi.gatewayStatus();
+      const device = await authApi.deviceInfo();
       setGatewayState({
-        status: status.status === 'connected' && status.health === 'healthy' ? 'online' : 'offline',
-        detail: status.lastError ?? `${status.status} / ${status.health}`,
+        status: device.runtime.mode === 'sidecar' || device.gateway.enabled ? 'online' : 'offline',
+        detail: `runtime: ${device.runtime.mode}`,
       });
     } catch (error) {
       setGatewayState({
@@ -46,6 +47,14 @@ function App() {
   }, [checkGateway]);
 
   useEffect(() => {
+    const handleApiBaseUrlChanged = () => {
+      void checkGateway();
+    };
+    window.addEventListener('xuanzhi:api-base-url-changed', handleApiBaseUrlChanged);
+    return () => window.removeEventListener('xuanzhi:api-base-url-changed', handleApiBaseUrlChanged);
+  }, [checkGateway]);
+
+  useEffect(() => {
     if (!token) {
       return;
     }
@@ -53,9 +62,10 @@ function App() {
     let cancelled = false;
     authApi
       .me()
-      .then(({ user }) => {
+      .then(({ user, agent }) => {
         if (!cancelled) {
           setCurrentUser(user);
+          setCurrentAgent(agent);
         }
       })
       .catch(() => {
@@ -63,6 +73,7 @@ function App() {
         if (!cancelled) {
           setToken('');
           setCurrentUser(undefined);
+          setCurrentAgent(undefined);
         }
       })
       .finally(() => {
@@ -83,6 +94,7 @@ function App() {
       persistLogin(response);
       setToken(response.token);
       setCurrentUser(response.user);
+      setCurrentAgent(response.agent);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '登录失败');
     } finally {
@@ -98,6 +110,7 @@ function App() {
       markPendingAgentSetup(response.user.id);
       setToken(response.token);
       setCurrentUser(response.user);
+      setCurrentAgent(response.agent);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '注册失败');
     } finally {
@@ -114,6 +127,7 @@ function App() {
     clearAuthToken();
     setToken('');
     setCurrentUser(undefined);
+    setCurrentAgent(undefined);
   }, []);
 
   return (
@@ -136,6 +150,7 @@ function App() {
         <AssistantShell
           key={`${currentUser.id}:${token}`}
           currentUser={currentUser}
+          initialAgent={currentAgent}
           token={token}
           onLogout={logout}
         />

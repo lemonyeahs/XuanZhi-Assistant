@@ -58,7 +58,7 @@ export function TeamAdminPage({ currentUser }: TeamAdminPageProps) {
     <section className="team-admin-page">
       <header className="team-admin-header">
         <div>
-          <Text type="secondary">OpenClaw 团队管理</Text>
+          <Text type="secondary">一体机平台管理</Text>
           <h1>用户与 Agent</h1>
         </div>
         <Button icon={<Icon name="loader" />} loading={loading} onClick={() => void load()}>
@@ -90,7 +90,7 @@ export function TeamAdminPage({ currentUser }: TeamAdminPageProps) {
           <span>用户</span>
           <span>角色</span>
           <span>绑定 Agent</span>
-          <span>OpenClaw workspace</span>
+          <span>Agent 工作区</span>
           <span>状态</span>
         </div>
         {rows.map(({ user, agent }) => (

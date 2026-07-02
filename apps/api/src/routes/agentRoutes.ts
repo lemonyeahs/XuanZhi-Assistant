@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { Agent, AgentStatus, Task } from '@xuanzhi/shared/protocol';
+import type { Agent, AgentRuntimeType, AgentStatus, Task } from '@xuanzhi/shared/protocol';
 
 import type { AppDependencies } from '../app/dependencies.js';
 import { getOpenClawClient } from '../agents/openclawClient.js';
@@ -7,9 +7,26 @@ import { readOpenClawAgentFile } from '../agents/openclawNative.js';
 import { syncAgentProfileFiles } from '../agents/profileFiles.js';
 import { createXuanzhiWorkspacePath } from '../agents/workspace.js';
 import { requireUserAuth } from '../http/taskGuards.js';
+import { SidecarClient } from '../runtime/sidecarClient.js';
 import { isAgentStatus } from '../schemas/protocolValidators.js';
 
 const PROFILE_FILE_NAMES = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md'] as const;
+
+function defaultAgentName(username: string) {
+  return username === 'main' ? 'OpenClaw main' : `${username} 的 OpenClaw Agent`;
+}
+
+function defaultAgentOptions(username: string) {
+  const workspace = createXuanzhiWorkspacePath(username);
+  const runtimeDefaults = {
+    workspace,
+    runtimeType: 'sidecar' as const,
+    templateId: 'openclaw-standard',
+  };
+  return username === 'main'
+    ? { ...runtimeDefaults, gatewayAgentId: 'main' }
+    : runtimeDefaults;
+}
 
 function agentDisplayName(agent: Agent) {
   return agent.profile?.agentName?.trim() || agent.name.trim() || agent.id;
@@ -46,6 +63,19 @@ function taskFromMainSession(agent: Agent, sessionKey: string, label: string): T
     createdAt: now,
     updatedAt: now,
   };
+}
+
+function taskFromSidecarMain(agent: Agent): Task {
+  return taskFromMainSession(agent, `agent:${agent.gatewayAgentId || 'main'}:main`, `${agentDisplayName(agent)} 的主对话`);
+}
+
+function isSidecarAgent(agent: Agent, dependencies: AppDependencies) {
+  return Boolean(
+    agent.runtimeType === 'sidecar'
+    || agent.sidecarUrl
+    || dependencies.config.runtime.defaultType === 'sidecar'
+    || dependencies.config.runtime.sidecarUrl
+  );
 }
 
 async function ensureMainSession(agent: Agent) {
@@ -122,6 +152,14 @@ function assertAgentAccess(agent: Agent | undefined, userId: string, isAdmin: bo
   return isAdmin || agent.userId === userId;
 }
 
+function normalizeRuntimeType(value: unknown): AgentRuntimeType | undefined {
+  return value === 'sidecar' || value === 'legacy-openclaw' ? value : undefined;
+}
+
+function normalizeOptionalString(value: unknown) {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
 async function readProfileFiles(agent: Agent) {
   if (!agent.gatewayAgentId) {
     return PROFILE_FILE_NAMES.map((name) => ({ name, content: '', available: false }));
@@ -181,7 +219,22 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
   app.get('/api/agents', async (request, reply) => {
     const auth = requireUserAuth(request, reply, dependencies);
     if (!auth) return;
-    return dependencies.services.agents.listAgentsForUser(auth.user.id);
+    const agents = dependencies.services.agents.listAgentsForUser(auth.user.id);
+    if (agents.length > 0) {
+      return agents;
+    }
+    const agent = dependencies.services.agents.ensureAgent(
+      auth.user.id,
+      defaultAgentName(auth.user.username),
+      defaultAgentOptions(auth.user.username),
+    );
+    return [agent];
+  });
+
+  app.get('/api/agent-templates', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    return dependencies.services.hostRuntime.listTemplates();
   });
 
   app.get('/api/agents/:agentId', async (request, reply) => {
@@ -211,6 +264,158 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
     }
 
     return dependencies.services.agents.updateAgentStatus(agentId, body.status);
+  });
+
+  app.get('/api/agents/:agentId/runtime', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    const { agentId } = request.params as { agentId: string };
+    const agent = dependencies.services.agents.getAgent(agentId);
+    if (!assertAgentAccess(agent, auth.user.id, auth.user.role === 'admin')) {
+      return reply.status(404).send({ message: 'Agent 不存在' });
+    }
+    if (!agent) return reply.status(404).send({ message: 'Agent 不存在' });
+
+    const sidecarUrl = agent.sidecarUrl ?? dependencies.config.runtime.sidecarUrl;
+    const mode = agent.runtimeType === 'sidecar' || sidecarUrl || dependencies.config.runtime.defaultType === 'sidecar'
+      ? 'sidecar'
+      : 'legacy-openclaw';
+    const sidecar = sidecarUrl
+      ? await new SidecarClient(sidecarUrl, dependencies.config.runtime.sidecarRequestTimeoutMs)
+          .status(1_500)
+          .then((status) => ({ ok: true, status }))
+          .catch((error) => ({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          }))
+      : undefined;
+
+    return {
+      mode,
+      runtimeType: agent.runtimeType ?? dependencies.config.runtime.defaultType,
+      templateId: agent.templateId,
+      hostId: agent.hostId,
+      containerId: agent.containerId,
+      containerName: agent.containerName,
+      volumeName: agent.volumeName,
+      sidecarInternalUrl: agent.sidecarInternalUrl,
+      sidecarUrl,
+      gatewayAgentId: agent.gatewayAgentId,
+      sidecar,
+    };
+  });
+
+  app.patch('/api/agents/:agentId/runtime', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    if (auth.user.role !== 'admin') {
+      return reply.status(403).send({ message: '只有管理员可以修改 Agent 运行时' });
+    }
+
+    const { agentId } = request.params as { agentId: string };
+    const body = request.body as {
+      runtimeType?: unknown;
+      templateId?: unknown;
+      containerId?: unknown;
+      sidecarUrl?: unknown;
+    };
+    const agent = dependencies.services.agents.getAgent(agentId);
+    if (!agent) {
+      return reply.status(404).send({ message: 'Agent 不存在' });
+    }
+
+    const runtimeType = normalizeRuntimeType(body.runtimeType);
+    if (body.runtimeType !== undefined && !runtimeType) {
+      return reply.status(400).send({ message: 'runtimeType 必须是 legacy-openclaw 或 sidecar' });
+    }
+
+    const updated = dependencies.services.agents.updateAgentRuntimeInfo(agentId, {
+      runtimeType,
+      templateId: normalizeOptionalString(body.templateId),
+      containerId: normalizeOptionalString(body.containerId) ?? null,
+      sidecarUrl: normalizeOptionalString(body.sidecarUrl) ?? null,
+    });
+    return updated;
+  });
+
+  app.post('/api/agents/:agentId/container/prepare', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    if (auth.user.role !== 'admin') {
+      return reply.status(403).send({ message: '只有管理员可以部署 Agent 容器' });
+    }
+
+    const { agentId } = request.params as { agentId: string };
+    const body = request.body as { templateId?: string };
+    const agent = dependencies.services.agents.getAgent(agentId);
+    if (!agent) {
+      return reply.status(404).send({ message: 'Agent 不存在' });
+    }
+
+    try {
+      return await dependencies.services.hostRuntime.prepareAgentContainer(agentId, body.templateId);
+    } catch (error) {
+      return reply.status(502).send({
+        message: 'Agent 容器准备失败',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  app.post('/api/agents/:agentId/container/start', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    if (auth.user.role !== 'admin') {
+      return reply.status(403).send({ message: '只有管理员可以启动 Agent 容器' });
+    }
+
+    const { agentId } = request.params as { agentId: string };
+    try {
+      return await dependencies.services.hostRuntime.startAgentContainer(agentId);
+    } catch (error) {
+      return reply.status(502).send({
+        message: 'Agent 容器启动失败',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  app.post('/api/agents/:agentId/container/stop', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    if (auth.user.role !== 'admin') {
+      return reply.status(403).send({ message: '只有管理员可以停止 Agent 容器' });
+    }
+
+    const { agentId } = request.params as { agentId: string };
+    try {
+      return await dependencies.services.hostRuntime.stopAgentContainer(agentId);
+    } catch (error) {
+      return reply.status(502).send({
+        message: 'Agent 容器停止失败',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  app.get('/api/agents/:agentId/container', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+
+    const { agentId } = request.params as { agentId: string };
+    const agent = dependencies.services.agents.getAgent(agentId);
+    if (!assertAgentAccess(agent, auth.user.id, auth.user.role === 'admin')) {
+      return reply.status(404).send({ message: 'Agent 不存在' });
+    }
+
+    try {
+      return await dependencies.services.hostRuntime.inspectAgentContainer(agentId);
+    } catch (error) {
+      return reply.status(502).send({
+        message: 'Agent 容器状态检查失败',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   });
 
   app.patch('/api/agents/:agentId/profile', async (request, reply) => {
@@ -297,6 +502,11 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
       return reply.status(404).send({ message: 'Agent not found' });
     }
 
+    if (isSidecarAgent(agent, dependencies)) {
+      const task = taskFromSidecarMain(agent);
+      return dependencies.store.upsertTask(task);
+    }
+
     const gatewayAgent = await ensureGatewayAgent(agent, dependencies);
     if (!gatewayAgent.gatewayAgentId) {
       return reply.status(502).send({ message: 'OpenClaw Agent is not connected' });
@@ -326,6 +536,19 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
     }
     if (!agent) {
       return reply.status(404).send({ message: 'Agent not found' });
+    }
+
+    if (isSidecarAgent(agent, dependencies)) {
+      const title = body.title?.trim() || 'æ–°å¯¹è¯';
+      const task = dependencies.services.tasks.createTask({
+        userId: agent.userId,
+        agentId: agent.id,
+        title,
+        userInput: title,
+        intent: 'general',
+      });
+      dependencies.store.updateTaskSessionKey(task.id, `agent:${agent.gatewayAgentId || 'main'}:task:${task.id}`);
+      return dependencies.services.tasks.updateStatus(task.id, 'completed', agent.userId) ?? task;
     }
 
     const gatewayAgent = await ensureGatewayAgent(agent, dependencies);
