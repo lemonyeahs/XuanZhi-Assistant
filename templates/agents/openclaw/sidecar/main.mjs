@@ -1,0 +1,807 @@
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, resolve, sep } from 'node:path';
+
+const host = process.env.SIDECAR_HOST ?? '0.0.0.0';
+const port = Number(process.env.SIDECAR_PORT ?? 8787);
+const workspace = process.env.WORKSPACE ?? '/workspace';
+const gatewayUrl = `ws://${process.env.OPENCLAW_GATEWAY_HOST ?? '127.0.0.1'}:${process.env.OPENCLAW_GATEWAY_PORT ?? '18789'}`;
+const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-token';
+const sidecarProtocolVersion = 1;
+const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events'];
+
+function sendJson(res, statusCode, body) {
+  res.writeHead(statusCode, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+function sendStreamEvent(res, event) {
+  res.write(`${JSON.stringify(event)}\n`);
+}
+
+async function readJson(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(chunk);
+  }
+  if (chunks.length === 0) {
+    return {};
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function workspacePath(name) {
+  const normalized = String(name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalized || normalized.includes('..')) {
+    throw new Error(`Invalid workspace file name: ${name}`);
+  }
+  const target = resolve(workspace, normalized);
+  const root = resolve(workspace);
+  if (target !== root && !target.startsWith(`${root}${sep}`)) {
+    throw new Error(`Refusing to write outside workspace: ${name}`);
+  }
+  return target;
+}
+
+async function writeWorkspaceFile(name, content) {
+  const target = workspacePath(name);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, String(content ?? ''), 'utf8');
+}
+
+function valueOrEmpty(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : '未填写';
+}
+
+function listOrEmpty(values) {
+  return Array.isArray(values) && values.length ? values.join('、') : '未填写';
+}
+
+function profileFilesFromConfigure(body) {
+  const profile = body?.profile;
+  if (!profile || typeof profile !== 'object') {
+    return [];
+  }
+  const identity = profile.identity || {};
+  const requirements = profile.requirements || {};
+  const agentName = profile.agentName || process.env.XUANZHI_AGENT_ID || 'XuanZhi Agent';
+  return [
+    {
+      name: 'USER.md',
+      content: [
+        '# USER.md - About Your Human',
+        '',
+        `- **Name:** ${valueOrEmpty(identity.displayName)}`,
+        `- **Role:** ${valueOrEmpty(identity.role)}`,
+        `- **Organization:** ${valueOrEmpty(identity.organization)}`,
+        `- **Experience:** ${valueOrEmpty(identity.experience)}`,
+        `- **Language:** ${requirements.language || 'zh-CN'}`,
+        '',
+        '## Context',
+        '',
+        `- **Research fields:** ${listOrEmpty(identity.researchFields)}`,
+        `- **Expert domains:** ${listOrEmpty(requirements.expertDomains)}`,
+        '',
+        '## Preferences',
+        '',
+        `- **Tone:** ${valueOrEmpty(requirements.tone)}`,
+        `- **Depth:** ${valueOrEmpty(requirements.depth)}`,
+        `- **Auto mode:** ${requirements.autoMode === false ? '否' : '是'}`,
+        '',
+      ].join('\n'),
+    },
+    {
+      name: 'AGENTS.md',
+      content: [
+        '# AGENTS.md - XuanZhi Agent Instructions',
+        '',
+        `You are ${agentName}, the dedicated XuanZhi assistant for this workspace.`,
+        '',
+        '## User Profile',
+        '',
+        `- User name: ${valueOrEmpty(identity.displayName)}`,
+        `- User role: ${valueOrEmpty(identity.role)}`,
+        `- Organization: ${valueOrEmpty(identity.organization)}`,
+        `- Research fields: ${listOrEmpty(identity.researchFields)}`,
+        `- Expert domains: ${listOrEmpty(requirements.expertDomains)}`,
+        `- Preferred tone: ${valueOrEmpty(requirements.tone)}`,
+        `- Preferred depth: ${valueOrEmpty(requirements.depth)}`,
+        '',
+        '## Behavior',
+        '',
+        '- Treat this as an isolated user workspace. Do not reuse context from other users.',
+        '- Answer in Chinese by default unless the user asks for another language.',
+        '- Match the configured depth and tone while staying concise and practical.',
+        '',
+      ].join('\n'),
+    },
+    {
+      name: 'IDENTITY.md',
+      content: [
+        '# IDENTITY.md - Who Am I?',
+        '',
+        `- **Name:** ${agentName}`,
+        `- **Role:** ${identity.role || 'XuanZhi workspace assistant'}`,
+        `- **Human:** ${valueOrEmpty(identity.displayName)}`,
+        `- **Organization:** ${valueOrEmpty(identity.organization)}`,
+        '',
+      ].join('\n'),
+    },
+    {
+      name: 'SOUL.md',
+      content: [
+        '# SOUL.md - How You Work',
+        '',
+        `- Default language: ${requirements.language || 'zh-CN'}.`,
+        `- Preferred tone: ${requirements.tone || 'concise'}.`,
+        `- Preferred depth: ${requirements.depth || 'standard'}.`,
+        '- Keep user workspaces isolated.',
+        '',
+      ].join('\n'),
+    },
+    {
+      name: 'config/xuanzhi-runtime.json',
+      content: JSON.stringify({
+        agentId: body.agentId,
+        templateId: body.templateId,
+        model: body.model,
+        configuredAt: new Date().toISOString(),
+      }, null, 2),
+    },
+  ];
+}
+
+async function writeWorkspaceFiles(files) {
+  const written = [];
+  for (const file of files) {
+    if (!file || typeof file.name !== 'string') continue;
+    await writeWorkspaceFile(file.name, file.content ?? '');
+    written.push(file.name);
+  }
+  return written;
+}
+
+function resolveOpenClawRunOptions(options = {}) {
+  const agentId = options.agentId || process.env.OPENCLAW_AGENT_ID || 'main';
+  const sessionKey = options.sessionKey || process.env.OPENCLAW_SESSION_KEY || `agent:${agentId}:xuanzhi-sidecar`;
+  return { agentId, sessionKey };
+}
+
+function spawnOpenClawAgent(message, options = {}) {
+  const { agentId, sessionKey } = resolveOpenClawRunOptions(options);
+  const args = [
+    'agent',
+    '--agent',
+    agentId,
+    '--session-key',
+    sessionKey,
+    '--message',
+    message,
+    '--json',
+  ];
+  return spawn('openclaw', args, {
+    env: {
+      ...process.env,
+      OPENCLAW_STATE_DIR: process.env.OPENCLAW_STATE_DIR ?? `${workspace}/.openclaw`,
+      OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH ?? `${workspace}/config/openclaw.json`,
+    },
+    cwd: workspace,
+  });
+}
+
+function runOpenClawAgent(message, options = {}) {
+  return new Promise((resolve) => {
+    const child = spawnOpenClawAgent(message, options);
+    let stdout = '';
+    let stderr = '';
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.on('close', (code) => {
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+function extractOpenClawText(stdout) {
+  const raw = stdout.trim();
+  if (!raw) return '';
+  try {
+    const parsed = JSON.parse(raw);
+    const payloadText = parsed?.result?.payloads
+      ?.map((payload) => payload?.text)
+      .filter((text) => typeof text === 'string' && text.trim())
+      .join('\n')
+      .trim();
+    if (payloadText) return payloadText;
+    if (typeof parsed?.result?.finalAssistantVisibleText === 'string') {
+      return parsed.result.finalAssistantVisibleText.trim();
+    }
+    if (typeof parsed?.finalAssistantVisibleText === 'string') {
+      return parsed.finalAssistantVisibleText.trim();
+    }
+  } catch {
+    return raw;
+  }
+  return raw;
+}
+
+function parseOpenClawChunk(chunkText) {
+  const text = chunkText.toString('utf8');
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return { raw: text, text: '' };
+  }
+  try {
+    return {
+      raw: text,
+      text: extractOpenClawText(trimmed),
+    };
+  } catch {
+    return { raw: text, text };
+  }
+}
+
+function normalizeChatBody(body) {
+  const message = typeof body.message === 'string'
+    ? body.message
+    : Array.isArray(body.messages)
+      ? body.messages.map((item) => item?.content).filter(Boolean).join('\n')
+      : '';
+  const requestedAgentId = typeof body.agentId === 'string' && body.agentId.trim()
+    ? body.agentId.trim()
+    : undefined;
+  const agentId = requestedAgentId && !requestedAgentId.startsWith('agent_')
+    ? requestedAgentId
+    : undefined;
+  const requestedSessionKey = typeof body.sessionKey === 'string' && body.sessionKey.trim()
+    ? body.sessionKey.trim()
+    : undefined;
+  const sessionKey = requestedSessionKey?.startsWith('agent:')
+    ? requestedSessionKey
+    : undefined;
+  return { message, agentId, sessionKey };
+}
+
+function getFrameText(event) {
+  const data = event?.data;
+  if (typeof data === 'string') return Promise.resolve(data);
+  if (data instanceof ArrayBuffer) return Promise.resolve(Buffer.from(data).toString('utf8'));
+  if (ArrayBuffer.isView(data)) return Promise.resolve(Buffer.from(data.buffer).toString('utf8'));
+  if (data && typeof data.text === 'function') return data.text();
+  return Promise.resolve('');
+}
+
+function extractGatewayText(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const candidates = [
+    payload.text,
+    payload.content,
+    payload.message,
+    payload.delta,
+    payload.finalAssistantVisibleText,
+    payload.result?.finalAssistantVisibleText,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate;
+  }
+  if (payload.message && typeof payload.message === 'object') {
+    return extractGatewayText(payload.message);
+  }
+  if (Array.isArray(payload.result?.payloads)) {
+    return payload.result.payloads
+      .map((item) => item?.text)
+      .filter((item) => typeof item === 'string' && item.trim())
+      .join('\n');
+  }
+  return '';
+}
+
+function isDifferentSessionEvent(payload, sessionKey) {
+  if (!payload || typeof payload !== 'object') return false;
+  const keys = [
+    payload.sessionKey,
+    payload.session,
+    payload.sessionId,
+    payload.message?.sessionKey,
+    payload.data?.sessionKey,
+  ].filter((value) => typeof value === 'string');
+  return keys.length > 0 && !keys.includes(sessionKey);
+}
+
+function parseToolLabel(data, fallback = 'OpenClaw activity') {
+  if (!data || typeof data !== 'object') return fallback;
+  return String(
+    data.label
+    ?? data.title
+    ?? data.name
+    ?? data.toolName
+    ?? data.type
+    ?? data.action
+    ?? fallback,
+  );
+}
+
+function normalizeGatewayAgentEvent(payload) {
+  const stream = payload?.stream;
+  const data = payload?.data || payload || {};
+  if (stream === 'assistant') {
+    const text = extractGatewayText(data);
+    return text ? { type: 'delta', content: text } : undefined;
+  }
+
+  const toolStreams = new Set([
+    'tool_call', 'tool_use', 'item', 'exec', 'process',
+    'task', 'read', 'write', 'search', 'browse', 'agent',
+  ]);
+  if (toolStreams.has(stream)) {
+    return {
+      type: 'tool',
+      id: data.id || data.toolCallId || data.callId,
+      name: parseToolLabel(data, String(stream)),
+      status: 'running',
+      arguments: data.arguments || data.args || data.input,
+      raw: payload,
+    };
+  }
+
+  const resultStreams = new Set(['tool_result', 'command_output', 'output', 'result']);
+  if (resultStreams.has(stream)) {
+    return {
+      type: 'tool',
+      id: data.id || data.toolCallId || data.callId,
+      name: parseToolLabel(data, String(stream)),
+      status: data.isError || data.error ? 'error' : 'done',
+      result: typeof data.result === 'string'
+        ? data.result
+        : typeof data.output === 'string'
+          ? data.output
+          : typeof data.text === 'string'
+            ? data.text
+            : undefined,
+      isError: Boolean(data.isError || data.error),
+      raw: payload,
+    };
+  }
+
+  const path = typeof data.path === 'string'
+    ? data.path
+    : typeof data.filePath === 'string'
+      ? data.filePath
+      : typeof data.workspacePath === 'string'
+        ? data.workspacePath
+        : '';
+  if ((stream === 'file' || stream === 'file_created' || stream === 'artifact') && path) {
+    return {
+      type: 'file.created',
+      path,
+      name: data.name || path.split('/').filter(Boolean).at(-1),
+      mimeType: data.mimeType,
+      sizeBytes: data.sizeBytes,
+      raw: payload,
+    };
+  }
+
+  return {
+    type: 'status',
+    status: 'running',
+    text: parseToolLabel(data, String(stream || 'OpenClaw activity')),
+    raw: payload,
+  };
+}
+
+async function runGatewayChatStream(message, options, res) {
+  if (typeof WebSocket === 'undefined') {
+    throw new Error('Node WebSocket is not available in this sidecar runtime');
+  }
+
+  const { agentId, sessionKey: requestedSessionKey } = resolveOpenClawRunOptions(options);
+  const requestId = () => `sidecar-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const ws = new WebSocket(gatewayUrl);
+  const pending = new Map();
+  let lastChallenge = null;
+  let accumulatedText = '';
+  let finalReceived = false;
+  let closed = false;
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    try { ws.close(); } catch {}
+  };
+
+  const request = (method, params) => new Promise((resolve, reject) => {
+    const id = requestId();
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`Gateway RPC ${method} timed out`));
+    }, 30_000);
+    pending.set(id, { resolve, reject, timer });
+    ws.send(JSON.stringify({ type: 'req', id, method, params }));
+  });
+
+  ws.addEventListener('message', (event) => {
+    void getFrameText(event).then((text) => {
+      if (!text) return;
+      let frame;
+      try {
+        frame = JSON.parse(text);
+      } catch {
+        return;
+      }
+
+      if (frame.type === 'res') {
+        const item = pending.get(frame.id);
+        if (!item) return;
+        clearTimeout(item.timer);
+        pending.delete(frame.id);
+        if (frame.ok) {
+          item.resolve(frame.payload);
+        } else {
+          item.reject(new Error(frame.error?.message || 'Gateway RPC failed'));
+        }
+        return;
+      }
+
+      if (frame.type !== 'event') return;
+      if (frame.event === 'connect.challenge') {
+        lastChallenge = frame.payload || null;
+        return;
+      }
+
+      const payload = frame.payload || {};
+      if (isDifferentSessionEvent(payload, requestedSessionKey)) return;
+
+      if (frame.event === 'chat') {
+        if (payload.state === 'delta') {
+          const text = extractGatewayText(payload);
+          if (text) {
+            accumulatedText = text.startsWith(accumulatedText) ? text : `${accumulatedText}${text}`;
+            sendStreamEvent(res, { type: 'delta', content: accumulatedText });
+          }
+          return;
+        }
+        if (payload.state === 'final') {
+          const text = extractGatewayText(payload);
+          if (text) accumulatedText = text;
+          finalReceived = true;
+          sendStreamEvent(res, {
+            type: 'final',
+            ok: true,
+            runtimeType: 'openclaw',
+            content: accumulatedText,
+            output: accumulatedText,
+            exitCode: 0,
+          });
+          res.end();
+          close();
+          return;
+        }
+        if (payload.state === 'error' || payload.state === 'aborted') {
+          finalReceived = true;
+          sendStreamEvent(res, {
+            type: 'error',
+            ok: false,
+            error: payload.errorMessage || `Gateway chat ${payload.state}`,
+            content: accumulatedText,
+          });
+          res.end();
+          close();
+        }
+        return;
+      }
+
+      if (frame.event === 'agent') {
+        const event = normalizeGatewayAgentEvent(payload);
+        if (!event) return;
+        if (event.type === 'delta') {
+          accumulatedText = event.content.startsWith(accumulatedText) ? event.content : `${accumulatedText}${event.content}`;
+          sendStreamEvent(res, { ...event, content: accumulatedText });
+          return;
+        }
+        sendStreamEvent(res, event);
+      }
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Gateway WebSocket connection timeout')), 10_000);
+    ws.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+    ws.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('Gateway WebSocket connection failed'));
+    }, { once: true });
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  await request('connect', {
+    minProtocol: 3,
+    maxProtocol: 4,
+    client: {
+      id: 'gateway-client',
+      version: '1.0.0',
+      platform: 'node',
+      mode: 'backend',
+    },
+    role: 'operator',
+    scopes: ['operator.read', 'operator.write'],
+    caps: [],
+    commands: [],
+    permissions: {},
+    auth: { token: gatewayToken },
+    locale: 'zh-CN',
+    userAgent: 'xuanzhi-openclaw-sidecar/1.0.0',
+  });
+
+  const mainSession = await request('sessions.create', {
+    key: 'main',
+    agentId,
+    label: 'Xuanzhi sidecar main session',
+  });
+  const sessionKey = requestedSessionKey || `agent:${agentId}:xuanzhi-sidecar`;
+  const taskSession = await request('sessions.create', {
+    key: sessionKey,
+    agentId,
+    label: 'Xuanzhi sidecar chat',
+    parentSessionKey: mainSession?.key,
+  });
+  const resolvedSessionKey = taskSession?.key || sessionKey;
+
+  sendStreamEvent(res, {
+    type: 'status',
+    status: 'running',
+    text: 'OpenClaw Gateway event stream connected',
+    runtimeType: 'openclaw',
+  });
+
+  await request('chat.send', {
+    sessionKey: resolvedSessionKey,
+    idempotencyKey: `sidecar-${Date.now()}`,
+    message,
+  });
+
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (!finalReceived) {
+        sendStreamEvent(res, {
+          type: 'final',
+          ok: true,
+          runtimeType: 'openclaw',
+          content: accumulatedText,
+          output: accumulatedText,
+          exitCode: 0,
+        });
+        res.end();
+      }
+      close();
+      resolve();
+    }, Number(process.env.SIDECAR_GATEWAY_STREAM_TIMEOUT_MS ?? 120_000));
+    ws.addEventListener('close', () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+  });
+}
+
+async function handle(req, res) {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+
+  if (req.method === 'GET' && url.pathname === '/health') {
+    sendJson(res, 200, {
+      ok: true,
+      runtimeType: 'openclaw',
+      sidecarProtocolVersion,
+      capabilities: sidecarCapabilities,
+      workspace,
+      gatewayUrl,
+    });
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/agent/status') {
+    let manifest = null;
+    try {
+      manifest = JSON.parse(await readFile('/app/agent.json', 'utf8'));
+    } catch {
+      manifest = null;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      runtimeType: 'openclaw',
+      sidecarProtocolVersion,
+      capabilities: sidecarCapabilities,
+      gatewayUrl,
+      modelProvider: process.env.MODEL_PROVIDER ?? 'vllm',
+      model: process.env.MODEL_NAME ?? null,
+      manifest,
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/profile-files') {
+    const body = await readJson(req);
+    const files = Array.isArray(body.files) ? body.files : [];
+    const written = await writeWorkspaceFiles(files);
+
+    sendJson(res, 200, {
+      ok: true,
+      workspace,
+      written,
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/configure') {
+    const body = await readJson(req);
+    const files = [
+      ...profileFilesFromConfigure(body),
+      ...(Array.isArray(body.files) ? body.files : []),
+    ];
+    const uniqueFiles = new Map(files.map((file) => [file.name, file]));
+    const written = await writeWorkspaceFiles([...uniqueFiles.values()]);
+
+    sendJson(res, 200, {
+      ok: true,
+      workspace,
+      written,
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/chat') {
+    const body = await readJson(req);
+    const { message, agentId, sessionKey } = normalizeChatBody(body);
+
+    if (!message.trim()) {
+      sendJson(res, 400, { ok: false, error: 'message is required' });
+      return;
+    }
+
+    const result = await runOpenClawAgent(message, { agentId, sessionKey });
+    sendJson(res, result.code === 0 ? 200 : 502, {
+      ok: result.code === 0,
+      runtimeType: 'openclaw',
+      content: extractOpenClawText(result.stdout),
+      output: extractOpenClawText(result.stdout),
+      rawOutput: result.stdout.trim(),
+      stderr: result.stderr.trim(),
+      exitCode: result.code,
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/chat/stream') {
+    const body = await readJson(req);
+    const { message, agentId, sessionKey } = normalizeChatBody(body);
+
+    if (!message.trim()) {
+      sendJson(res, 400, { ok: false, error: 'message is required' });
+      return;
+    }
+
+    res.writeHead(200, {
+      'content-type': 'application/x-ndjson; charset=utf-8',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+
+    try {
+      await runGatewayChatStream(message, { agentId, sessionKey }, res);
+      return;
+    } catch (error) {
+      sendStreamEvent(res, {
+        type: 'status',
+        status: 'running',
+        text: `Gateway stream unavailable, falling back to CLI: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+
+    const child = spawnOpenClawAgent(message, { agentId, sessionKey });
+    let stdout = '';
+    let stderr = '';
+    let lastText = '';
+    let closed = false;
+
+    const stopChild = () => {
+      if (!closed && child.exitCode === null) {
+        child.kill('SIGTERM');
+      }
+    };
+
+    res.on('close', stopChild);
+
+    sendStreamEvent(res, {
+      type: 'status',
+      status: 'running',
+      text: 'OpenClaw agent started',
+      runtimeType: 'openclaw',
+    });
+
+    child.stdout.on('data', (chunk) => {
+      const raw = chunk.toString('utf8');
+      stdout += raw;
+      const parsed = parseOpenClawChunk(raw);
+      if (parsed.text && parsed.text !== lastText) {
+        lastText = parsed.text;
+        sendStreamEvent(res, {
+          type: 'delta',
+          content: parsed.text,
+          raw,
+        });
+      } else {
+        sendStreamEvent(res, {
+          type: 'raw',
+          raw,
+        });
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      const raw = chunk.toString('utf8');
+      stderr += raw;
+      if (raw.trim()) {
+        sendStreamEvent(res, {
+          type: 'status',
+          status: 'running',
+          text: raw.trim().slice(0, 500),
+        });
+      }
+    });
+
+    child.on('close', (code) => {
+      closed = true;
+      res.off('close', stopChild);
+      const content = extractOpenClawText(stdout);
+      sendStreamEvent(res, {
+        type: code === 0 ? 'final' : 'error',
+        ok: code === 0,
+        runtimeType: 'openclaw',
+        content,
+        output: content,
+        rawOutput: stdout.trim(),
+        stderr: stderr.trim(),
+        exitCode: code,
+      });
+      res.end();
+    });
+
+    child.on('error', (error) => {
+      closed = true;
+      res.off('close', stopChild);
+      sendStreamEvent(res, {
+        type: 'error',
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      res.end();
+    });
+    return;
+  }
+
+  sendJson(res, 404, { ok: false, error: 'not found' });
+}
+
+const server = http.createServer((req, res) => {
+  handle(req, res).catch((error) => {
+    sendJson(res, 500, {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+});
+
+server.listen(port, host, () => {
+  console.log(`Xuanzhi OpenClaw sidecar listening on http://${host}:${port}`);
+});

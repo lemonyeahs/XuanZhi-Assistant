@@ -13,10 +13,39 @@ function stripInternalSessionLabel(title: string) {
   return title.replace(/\s\([a-zA-Z0-9-]{8}\)$/, '');
 }
 
-export function createTaskService(store: MemoryStore, stream: StreamHub) {
-  function getSessionKey(session: OpenClawSessionRow) {
-    return session.sessionKey ?? session.key ?? session.id ?? '';
+function getSessionKey(session: OpenClawSessionRow) {
+  return session.sessionKey ?? session.key ?? session.id ?? '';
+}
+
+export function mergeLocalAndSessionTask(localTask: Task | undefined, sessionTask: Task | undefined): Task {
+  if (!localTask && sessionTask) return sessionTask;
+  if (!sessionTask && localTask) return localTask;
+  if (!localTask || !sessionTask) {
+    throw new Error('Cannot merge empty task records');
   }
+
+  const sessionIsNewer = sessionTask.updatedAt.localeCompare(localTask.updatedAt) > 0;
+  const shouldUseSessionTitle =
+    sessionIsNewer
+    && !localTask.title.trim();
+  const title = shouldUseSessionTitle ? sessionTask.title : localTask.title;
+  const status = localTask.status === 'running' && sessionTask.status === 'running'
+    ? 'running'
+    : sessionTask.status;
+
+  return {
+    ...localTask,
+    agentId: localTask.agentId ?? sessionTask.agentId,
+    sessionKey: sessionTask.sessionKey ?? localTask.sessionKey,
+    title,
+    userInput: localTask.userInput === localTask.title ? title : localTask.userInput,
+    status,
+    createdAt: localTask.createdAt || sessionTask.createdAt,
+    updatedAt: sessionIsNewer ? sessionTask.updatedAt : localTask.updatedAt,
+  };
+}
+
+export function createTaskService(store: MemoryStore, stream: StreamHub) {
 
   function sessionBelongsToAgent(session: OpenClawSessionRow, agent: Agent) {
     const key = getSessionKey(session);
@@ -112,31 +141,6 @@ export function createTaskService(store: MemoryStore, stream: StreamHub) {
     } catch {
       return [];
     }
-  }
-
-  function mergeLocalAndSessionTask(localTask: Task | undefined, sessionTask: Task | undefined): Task {
-    if (!localTask && sessionTask) return sessionTask;
-    if (!sessionTask && localTask) return localTask;
-    if (!localTask || !sessionTask) {
-      throw new Error('Cannot merge empty task records');
-    }
-
-    const sessionIsNewer = sessionTask.updatedAt.localeCompare(localTask.updatedAt) > 0;
-    const shouldUseSessionTitle =
-      sessionIsNewer
-      && !localTask.title.trim();
-    const title = shouldUseSessionTitle ? sessionTask.title : localTask.title;
-
-    return {
-      ...localTask,
-      agentId: localTask.agentId ?? sessionTask.agentId,
-      sessionKey: sessionTask.sessionKey ?? localTask.sessionKey,
-      title,
-      userInput: localTask.userInput === localTask.title ? title : localTask.userInput,
-      status: localTask.status === 'running' ? localTask.status : sessionTask.status,
-      createdAt: localTask.createdAt || sessionTask.createdAt,
-      updatedAt: sessionIsNewer ? sessionTask.updatedAt : localTask.updatedAt,
-    };
   }
 
   return {

@@ -1,0 +1,77 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { SidecarClient } from '../src/runtime/sidecarClient.js';
+
+describe('SidecarClient', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('parses NDJSON chat stream events into unified runtime events', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(encoder.encode('{"type":"status","status":"running","text":"starting"}\n'));
+        controller.enqueue(encoder.encode('{"type":"delta","content":"hello"}\n{"type":"delta","content":"hello world"}\n'));
+        controller.enqueue(encoder.encode('{"type":"tool","id":"tool-1","name":"read_file","status":"running","arguments":{"path":"README.md"}}\n'));
+        controller.enqueue(encoder.encode('{"type":"final","ok":true,"runtimeType":"openclaw","content":"hello world","exitCode":0}\n'));
+        controller.close();
+      },
+    });
+
+    globalThis.fetch = vi.fn(async () => new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'application/x-ndjson' },
+    })) as typeof fetch;
+
+    const events: unknown[] = [];
+    const result = await new SidecarClient('http://sidecar.local', 1_000).chat({
+      message: 'hi',
+      taskId: 'task_1',
+      agentId: 'main',
+      userId: 'user_1',
+    }, (event) => {
+      events.push(event);
+    });
+
+    expect(result).toMatchObject({
+      type: 'final',
+      ok: true,
+      content: 'hello world',
+      runtimeType: 'openclaw',
+    });
+    expect(events).toEqual([
+      expect.objectContaining({ type: 'status', status: 'running', text: 'starting' }),
+      expect.objectContaining({ type: 'text.delta', content: 'hello' }),
+      expect.objectContaining({ type: 'text.delta', content: 'hello world' }),
+      expect.objectContaining({
+        type: 'tool',
+        id: 'tool-1',
+        name: 'read_file',
+        status: 'running',
+        arguments: { path: 'README.md' },
+      }),
+      expect.objectContaining({ type: 'final', ok: true, content: 'hello world' }),
+    ]);
+  });
+
+  it('fails when the sidecar stream ends without a final event', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"type":"status","status":"running","text":"starting"}\n'));
+        controller.close();
+      },
+    });
+    globalThis.fetch = vi.fn(async () => new Response(stream, { status: 200 })) as typeof fetch;
+
+    await expect(new SidecarClient('http://sidecar.local', 1_000).chat({
+      message: 'hi',
+      taskId: 'task_1',
+      agentId: 'main',
+      userId: 'user_1',
+    }, () => undefined)).rejects.toThrow('Agent sidecar stream ended without a final event');
+  });
+});

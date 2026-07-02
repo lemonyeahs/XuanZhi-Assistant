@@ -294,6 +294,34 @@ export type AgentRuntimeType = 'legacy-openclaw' | 'sidecar';
 
 export type AgentAccessRole = 'admin' | 'user';
 
+export type AgentTemplate = {
+  id: string;
+  name: string;
+  runtimeType: string;
+  image: string;
+  imagePullPolicy?: 'if-not-present' | 'always' | 'never';
+  sidecarPort: number;
+  capabilities: string[];
+};
+
+export type AgentContainerStatus = {
+  exists: boolean;
+  running: boolean;
+  containerId?: string;
+  containerName: string;
+  health?: string;
+  image?: string;
+  memoryLimitBytes?: number;
+  nanoCpus?: number;
+  pidsLimit?: number;
+  mounts?: Array<{
+    name?: string;
+    source?: string;
+    destination: string;
+    type?: string;
+  }>;
+};
+
 export type AgentIdentity = {
   displayName: string;
   role: string;

@@ -34,12 +34,21 @@ type AccountFile = {
   users: Array<User & { passwordHash: string }>;
 };
 
+type AgentFile = {
+  version: 1;
+  agents: Agent[];
+};
+
 function shouldPersistAccounts() {
   return process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test';
 }
 
 function getAccountFilePath() {
-  return process.env.XUANZHI_ACCOUNT_FILE?.trim() || join(process.cwd(), '.xuanzhi', 'accounts.json');
+  return process.env.XUANZHI_ACCOUNT_FILE?.trim() || join(process.env.XUANZHI_DATA_DIR?.trim() || process.cwd(), '.xuanzhi', 'accounts.json');
+}
+
+function getAgentFilePath() {
+  return process.env.XUANZHI_AGENT_FILE?.trim() || join(process.env.XUANZHI_DATA_DIR?.trim() || process.cwd(), '.xuanzhi', 'agents.json');
 }
 
 function readAccountFile(): AccountFile | undefined {
@@ -48,6 +57,17 @@ function readAccountFile(): AccountFile | undefined {
   if (!existsSync(filePath)) return undefined;
   try {
     return JSON.parse(readFileSync(filePath, 'utf8')) as AccountFile;
+  } catch {
+    return undefined;
+  }
+}
+
+function readAgentFile(): AgentFile | undefined {
+  if (!shouldPersistAccounts()) return undefined;
+  const filePath = getAgentFilePath();
+  if (!existsSync(filePath)) return undefined;
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8')) as AgentFile;
   } catch {
     return undefined;
   }
@@ -102,9 +122,17 @@ export class MemoryStore {
         this.users.set(user.id, user);
         this.passwordHashes.set(user.id, passwordHash);
       });
-      return;
+    } else {
+      this.persistAccounts();
     }
-    this.persistAccounts();
+
+    const agentFile = readAgentFile();
+    if (agentFile?.version === 1 && Array.isArray(agentFile.agents)) {
+      this.agents.clear();
+      agentFile.agents.forEach((agent) => {
+        this.agents.set(agent.id, agent);
+      });
+    }
   }
 
   private persistAccounts() {
@@ -117,6 +145,17 @@ export class MemoryStore {
         ...user,
         passwordHash: this.passwordHashes.get(user.id) ?? '',
       })),
+    };
+    writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
+  }
+
+  private persistAgents() {
+    if (!shouldPersistAccounts()) return;
+    const filePath = getAgentFilePath();
+    mkdirSync(dirname(filePath), { recursive: true });
+    const payload: AgentFile = {
+      version: 1,
+      agents: [...this.agents.values()],
     };
     writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
   }
@@ -497,6 +536,7 @@ export class MemoryStore {
       updatedAt: nowIso(),
     };
     this.agents.set(id, agent);
+    this.persistAgents();
     return agent;
   }
 
@@ -505,6 +545,7 @@ export class MemoryStore {
     if (!agent) return undefined;
     const updated: Agent = { ...agent, profile, updatedAt: nowIso() };
     this.agents.set(agentId, updated);
+    this.persistAgents();
     return updated;
   }
 
@@ -518,6 +559,7 @@ export class MemoryStore {
       updatedAt: nowIso(),
     };
     this.agents.set(agentId, updated);
+    this.persistAgents();
     return updated;
   }
 
@@ -546,6 +588,7 @@ export class MemoryStore {
       updatedAt: nowIso(),
     };
     this.agents.set(agentId, updated);
+    this.persistAgents();
     return updated;
   }
 
@@ -574,6 +617,7 @@ export class MemoryStore {
       updatedAt: nowIso(),
     };
     this.agents.set(agentId, updated);
+    this.persistAgents();
     return updated;
   }
 

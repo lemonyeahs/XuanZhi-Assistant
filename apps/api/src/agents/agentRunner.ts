@@ -204,6 +204,10 @@ function isImportableWorkspaceFile(relativePath: string) {
   return !GENERATED_FILE_SKIP_NAMES.has(fileName) && GENERATED_FILE_EXTENSIONS.has(extension);
 }
 
+function normalizeWorkspaceRelativePath(relativePath: string) {
+  return relativePath.split(sep).join('/');
+}
+
 async function resolveWorkspaceFile(workspace: string, mentionedPath: string) {
   const workspaceRoot = resolve(workspace);
   const absolutePath = resolve(workspaceRoot, mentionedPath);
@@ -230,7 +234,7 @@ async function resolveWorkspaceFile(workspace: string, mentionedPath: string) {
     ) {
       return undefined;
     }
-    return { absolutePath: realAbsolutePath, relativePath };
+    return { absolutePath: realAbsolutePath, relativePath: normalizeWorkspaceRelativePath(relativePath) };
   } catch {
     return undefined;
   }
@@ -270,7 +274,7 @@ async function listUpdatedWorkspaceFiles(
         if (fileStat.size <= 0 || fileStat.size > GENERATED_FILE_MAX_BYTES || fileStat.mtimeMs < cutoff) continue;
         candidates.push({
           absolutePath,
-          relativePath: relative(workspace, absolutePath),
+          relativePath: normalizeWorkspaceRelativePath(relative(workspace, absolutePath)),
           sizeBytes: fileStat.size,
           mtimeMs: fileStat.mtimeMs,
         });
@@ -311,7 +315,7 @@ async function snapshotWorkspaceFiles(workspace: string | undefined): Promise<Wo
 
       try {
         const fileStat = await stat(absolutePath);
-        const relativePath = relative(workspaceRoot, absolutePath);
+        const relativePath = normalizeWorkspaceRelativePath(relative(workspaceRoot, absolutePath));
         if (!isImportableWorkspaceFile(relativePath)) continue;
         snapshot.set(relativePath, { sizeBytes: fileStat.size, mtimeMs: fileStat.mtimeMs });
       } catch {

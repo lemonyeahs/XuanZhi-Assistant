@@ -1,10 +1,12 @@
 export type {
   Agent,
+  AgentContainerStatus,
   AgentEvent,
   AgentEventStatus,
   AgentIdentity,
   AgentRequirements,
   AgentStatus,
+  AgentTemplate,
   Approval,
   Artifact,
   AuthSession,

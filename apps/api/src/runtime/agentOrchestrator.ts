@@ -8,6 +8,8 @@ import type { SessionService } from '../services/sessionService.js';
 import { getOpenClawClient } from '../agents/openclawClient.js';
 import { runOpenClawSession } from '../agents/agentRunner.js';
 import { SidecarClient } from './sidecarClient.js';
+import type { RuntimeEvent } from './runtimeProtocol.js';
+import { runtimeEventToToolCall, runtimeToolToPlanStep } from './runtimeProtocol.js';
 
 export type AgentRunInput = {
   task: Task;
@@ -56,12 +58,7 @@ export function createAgentOrchestrator(input: {
 
   function shouldUseSidecar(task: Task) {
     const agent = resolveAgent(task);
-    return Boolean(
-      agent?.runtimeType === 'sidecar'
-      || agent?.sidecarUrl?.trim()
-      || config.runtime.defaultType === 'sidecar'
-      || config.runtime.sidecarUrl,
-    );
+    return Boolean(agent?.sidecarUrl?.trim() || config.runtime.sidecarUrl?.trim());
   }
 
   function sidecarToolCallsToPlanSteps(toolCalls: MessageToolCall[]): MessagePlanStep[] {
@@ -96,13 +93,207 @@ export function createAgentOrchestrator(input: {
       return sidecarToolCallsToPlanSteps(input.toolCalls);
     }
     return [
-      { id: 'sidecar-dispatch', text: '任务已发送到 Agent 容器', status: 'done' },
+      { id: 'sidecar-dispatch', text: 'Task dispatched to Agent container', status: 'done' },
       {
         id: 'sidecar-runtime',
-        text: 'Agent 容器已完成模型与工具运行',
+        text: 'Agent container completed model and tool execution',
         status: input.exitCode && input.exitCode !== 0 ? 'error' : 'done',
       },
     ];
+  }
+
+  function applyRuntimeEvent(input: {
+    task: Task;
+    messageId: string;
+    event: RuntimeEvent;
+    assistantContent: string;
+    planSteps: MessagePlanStep[];
+    toolCalls: MessageToolCall[];
+  }) {
+    const { task, messageId, event } = input;
+    let assistantContent = input.assistantContent;
+    let planSteps = input.planSteps;
+    let toolCalls = input.toolCalls;
+
+    if (event.type === 'status') {
+      const status = event.status === 'error' ? 'error' : event.status === 'success' ? 'done' : 'running';
+      planSteps = buildRuntimePlanSteps(status, event.text);
+      updateAssistantMessage(task, messageId, {
+        content: assistantContent,
+        status: 'streaming',
+        planSteps,
+        toolCalls: toolCalls.length ? toolCalls : undefined,
+      });
+    }
+
+    if (event.type === 'text.delta') {
+      assistantContent = mergeSidecarDelta(assistantContent, event.content);
+      updateAssistantMessage(task, messageId, {
+        content: assistantContent,
+        status: 'streaming',
+        planSteps: planSteps.length ? planSteps : buildRuntimePlanSteps('running'),
+        toolCalls: toolCalls.length ? toolCalls : undefined,
+      });
+    }
+
+    if (event.type === 'tool') {
+      const toolCall = runtimeEventToToolCall(event);
+      toolCalls = [
+        ...toolCalls.filter((item) => item.id !== toolCall.id),
+        toolCall,
+      ];
+      planSteps = [
+        ...planSteps.filter((item) => item.id !== toolCall.id),
+        runtimeToolToPlanStep(event),
+      ];
+      updateAssistantMessage(task, messageId, {
+        content: assistantContent,
+        status: 'streaming',
+        planSteps,
+        toolCalls,
+      });
+    }
+
+    if (event.type === 'file.created') {
+      publishEvent(task, {
+        type: 'runtime.file.created',
+        title: event.name || event.path,
+        status: 'success',
+        message: event.path,
+        payload: event.raw ?? event,
+      });
+    }
+
+    if (event.type === 'final') {
+      assistantContent = event.content || assistantContent;
+      planSteps = event.planSteps?.length ? finalizeRuntimePlanSteps(event.planSteps) : finalizeRuntimePlanSteps(planSteps);
+      toolCalls = event.toolCalls?.length ? event.toolCalls : toolCalls;
+      updateAssistantMessage(task, messageId, {
+        content: assistantContent || 'Agent container completed without returning text.',
+        status: 'completed',
+        planSteps: planSteps.length ? planSteps : buildRuntimePlanSteps('done'),
+        toolCalls: toolCalls.length ? toolCalls : undefined,
+      });
+    }
+
+    if (event.type === 'error') {
+      updateAssistantMessage(task, messageId, {
+        content: event.content || event.message || assistantContent,
+        status: 'failed',
+        planSteps: buildRuntimePlanSteps('error', event.message),
+        toolCalls: toolCalls.length ? toolCalls : undefined,
+      });
+    }
+
+    return { assistantContent, planSteps, toolCalls };
+  }
+
+  function finalizeRuntimePlanSteps(planSteps: MessagePlanStep[]): MessagePlanStep[] {
+    if (!planSteps.length) {
+      return buildRuntimePlanSteps('done');
+    }
+    return planSteps.map((step) => (
+      step.status === 'running' || step.status === 'pending'
+        ? { ...step, status: 'done' as const }
+        : step
+    ));
+  }
+
+  function buildRuntimePlanSteps(status: 'pending' | 'running' | 'done' | 'error', text?: string): MessagePlanStep[] {
+    return [
+      { id: 'sidecar-dispatch', text: 'Task dispatched to Agent container', status: 'done' },
+      {
+        id: 'sidecar-runtime',
+        text: text || (
+          status === 'done'
+            ? 'Agent container completed model and tool execution'
+            : status === 'error'
+              ? 'Agent container execution failed'
+              : 'Agent container is running model and tools'
+        ),
+        status,
+      },
+    ];
+  }
+
+  function updateAssistantMessage(task: Task, messageId: string, input: {
+    content?: string;
+    status?: MessageStatus;
+    planSteps?: MessagePlanStep[];
+    toolCalls?: MessageToolCall[];
+  }) {
+    const current = store.listMessages(task.id).find((message) => message.id === messageId);
+    if (
+      current
+      && (current.status === 'completed' || current.status === 'failed')
+      && input.status === 'streaming'
+    ) {
+      return current;
+    }
+    const updated = store.updateMessage(task.id, messageId, input);
+    if (updated) {
+      stream.broadcast(task.id, { type: 'message.updated', data: updated });
+    }
+    return updated;
+  }
+
+  function mergeSidecarDelta(current: string, next: string) {
+    if (!next) return current;
+    if (!current) return next;
+    if (next.startsWith(current)) return next;
+    if (current.endsWith(next)) return current;
+    return `${current}${next}`;
+  }
+
+  function chunkText(text: string) {
+    const chunks: string[] = [];
+    let offset = 0;
+    while (offset < text.length) {
+      const nextBreak = text.indexOf('\n', offset);
+      const targetSize = text.length > 1_200 ? 160 : 80;
+      const nextOffset = nextBreak >= offset && nextBreak - offset <= targetSize * 2
+        ? nextBreak + 1
+        : offset + targetSize;
+      chunks.push(text.slice(offset, nextOffset));
+      offset = nextOffset;
+    }
+    return chunks.length ? chunks : [text];
+  }
+
+  async function replaySidecarText(
+    task: Task,
+    messageId: string,
+    content: string,
+    planSteps: MessagePlanStep[],
+    toolCalls?: MessageToolCall[],
+  ) {
+    if (!content) {
+      updateAssistantMessage(task, messageId, {
+        content: 'Agent container completed without returning text.',
+        status: 'completed',
+        planSteps,
+        toolCalls,
+      });
+      return;
+    }
+
+    let streamed = '';
+    for (const chunk of chunkText(content)) {
+      streamed += chunk;
+      updateAssistantMessage(task, messageId, {
+        content: streamed,
+        status: 'streaming',
+        planSteps,
+        toolCalls,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
+    updateAssistantMessage(task, messageId, {
+      content,
+      status: 'completed',
+      planSteps,
+      toolCalls,
+    });
   }
 
   async function runViaSidecar({ task, content, parentMessageId }: AgentRunInput) {
@@ -123,9 +314,24 @@ export function createAgentOrchestrator(input: {
 
     publishTaskStatus(task, 'running');
     store.updateAgentStatus(agent.id, 'running');
+
+    const assistantMessage = store.addMessage({
+      userId: task.userId,
+      taskId: task.id,
+      role: 'assistant',
+      content: '',
+      parentMessageId,
+      status: 'streaming' as MessageStatus,
+      planSteps: [
+        { id: 'sidecar-dispatch', text: 'Task dispatched to Agent container', status: 'running' },
+        { id: 'sidecar-runtime', text: 'Waiting for Agent container response', status: 'pending' },
+      ],
+    });
+    stream.broadcast(task.id, { type: 'message.created', data: assistantMessage });
+
     publishEvent(task, {
       type: 'runtime.sidecar.dispatching',
-      title: '任务正在发送到 Agent 容器',
+      title: 'Task is being dispatched to Agent container',
       status: 'running',
       payload: {
         agentId: agent.id,
@@ -135,48 +341,55 @@ export function createAgentOrchestrator(input: {
 
     try {
       void client.status(1_500).then((status) => {
+        updateAssistantMessage(task, assistantMessage.id, {
+          status: 'streaming',
+          planSteps: [
+            { id: 'sidecar-dispatch', text: 'Task dispatched to Agent container', status: 'done' },
+            { id: 'sidecar-runtime', text: 'Agent container is running model and tools', status: 'running' },
+          ],
+        });
         publishEvent(task, {
           type: 'runtime.sidecar.status',
-          title: 'Agent 容器状态已确认',
+          title: 'Agent container status confirmed',
           status: 'success',
           payload: status,
         });
       }).catch(() => undefined);
 
-      const result = await client.chat({
-        message: content,
-        taskId: task.id,
-        sessionKey: task.sessionKey,
-        agentId: sidecarAgentId,
-        userId: task.userId,
-        model: agent.model ?? config.modelProvider.model,
-      });
+      let assistantContent = '';
+      let planSteps: MessagePlanStep[] = [];
+      let toolCalls: MessageToolCall[] = [];
+      const result = await client.chat(
+        {
+          message: content,
+          taskId: task.id,
+          sessionKey: task.sessionKey,
+          agentId: sidecarAgentId,
+          userId: task.userId,
+          model: agent.model ?? config.modelProvider.model,
+        },
+        (event) => {
+          const next = applyRuntimeEvent({
+            task,
+            messageId: assistantMessage.id,
+            event,
+            assistantContent,
+            planSteps,
+            toolCalls,
+          });
+          assistantContent = next.assistantContent;
+          planSteps = next.planSteps;
+          toolCalls = next.toolCalls;
+        },
+      );
 
       if (!result.ok) {
-        throw new Error(result.error || result.stderr || 'Agent sidecar returned an error');
+        throw new Error('Agent sidecar returned an error');
       }
-
-      const assistantContent = result.output || result.content || result.message || '';
-      const planSteps = buildSidecarPlanSteps({
-        resultPlanSteps: result.planSteps,
-        toolCalls: result.toolCalls,
-        exitCode: result.exitCode,
-      });
-      const assistantMessage = store.addMessage({
-        userId: task.userId,
-        taskId: task.id,
-        role: 'assistant',
-        content: assistantContent || 'Agent 容器已完成执行，但没有返回文本内容。',
-        parentMessageId,
-        status: 'completed' as MessageStatus,
-        toolCalls: result.toolCalls?.length ? result.toolCalls : undefined,
-        planSteps,
-      });
-      stream.broadcast(task.id, { type: 'message.created', data: assistantMessage });
 
       publishEvent(task, {
         type: 'runtime.sidecar.completed',
-        title: 'Agent 容器执行完成',
+        title: 'Agent container execution completed',
         status: 'success',
         payload: {
           runtimeType: result.runtimeType,
@@ -187,9 +400,17 @@ export function createAgentOrchestrator(input: {
       store.updateAgentStatus(agent.id, 'idle');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      updateAssistantMessage(task, assistantMessage.id, {
+        content: message,
+        status: 'failed',
+        planSteps: [
+          { id: 'sidecar-dispatch', text: 'Task dispatched to Agent container', status: 'done' },
+          { id: 'sidecar-runtime', text: 'Agent container execution failed', status: 'error' },
+        ],
+      });
       publishEvent(task, {
         type: 'runtime.sidecar.failed',
-        title: 'Agent 容器执行失败',
+        title: 'Agent container execution failed',
         status: 'error',
         message,
       });

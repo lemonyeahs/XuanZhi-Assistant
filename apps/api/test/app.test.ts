@@ -13,6 +13,7 @@ import type {
   TaskIntent,
   XuanzhiAgentProfile,
 } from '@xuanzhi/shared/protocol';
+import type { AgentContainerRef, AgentContainerSpec, ContainerStatus, HostRuntime } from '../src/runtime/hostRuntime.js';
 
 const gateway = vi.hoisted(() => {
   type Handler = (payload: unknown) => void;
@@ -343,6 +344,95 @@ vi.mock('../src/agents/openclawClient.js', () => ({
 const { buildApp } = await import('../src/app.js');
 const { createXuanzhiWorkspacePath } = await import('../src/agents/workspace.js');
 
+function testAppConfig(overrides: Partial<Parameters<typeof buildApp>[0]> = {}) {
+  return {
+    serviceToken: 'dev-token',
+    cors: { origin: '*' },
+    device: {
+      name: 'test',
+      id: 'test',
+      version: '0.1.0',
+      publicBaseUrl: '',
+      deploymentMode: 'test',
+    },
+    modelProvider: {
+      type: 'openai-compatible',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      model: 'test-model',
+    },
+    features: {
+      pwa: false,
+      desktopShell: false,
+      runtimeContainers: true,
+    },
+    runtime: {
+      defaultType: 'sidecar' as const,
+      sidecarUrl: 'http://sidecar.local',
+      sidecarRequestTimeoutMs: 5_000,
+      provisionOnRegister: false,
+      startProvisionedContainers: true,
+    },
+    openclaw: {
+      wsUrl: 'ws://127.0.0.1:18789',
+      requestTimeoutMs: 5_000,
+      autoStart: false,
+      autoRegisterPlugin: false,
+      deviceIdentityPath: '.openclaw-device.json',
+      clientId: 'gateway-client',
+      clientMode: 'backend',
+      scopes: ['operator.read', 'operator.write'],
+    },
+    ...overrides,
+  } satisfies Parameters<typeof buildApp>[0];
+}
+
+class FakeHostRuntime implements HostRuntime {
+  readonly hostId = 'fake-host';
+  readonly networks: string[] = [];
+  readonly created: AgentContainerSpec[] = [];
+  readonly started: string[] = [];
+  readonly stopped: string[] = [];
+  failCreate = false;
+
+  async ensureNetwork(networkName: string) {
+    this.networks.push(networkName);
+  }
+
+  async createAgentContainer(input: AgentContainerSpec): Promise<AgentContainerRef> {
+    if (this.failCreate) {
+      throw new Error('docker create failed');
+    }
+    this.created.push(input);
+    const suffix = input.agent.id.replace(/[^a-zA-Z0-9_.-]+/g, '-').slice(0, 48);
+    const containerName = `xuanzhi-agent-${suffix}`;
+    return {
+      hostId: this.hostId,
+      containerId: `container-${input.agent.id}`,
+      containerName,
+      volumeName: `xuanzhi-agent-workspace-${suffix}`,
+      sidecarInternalUrl: `http://${containerName}:${input.template.sidecarPort}`,
+    };
+  }
+
+  async startAgentContainer(containerName: string) {
+    this.started.push(containerName);
+  }
+
+  async stopAgentContainer(containerName: string) {
+    this.stopped.push(containerName);
+  }
+
+  async inspectAgentContainer(containerName: string): Promise<ContainerStatus> {
+    return {
+      exists: true,
+      running: this.started.includes(containerName),
+      containerId: `container-${containerName}`,
+      containerName,
+      health: this.started.includes(containerName) ? 'healthy' : 'created',
+    };
+  }
+}
+
 async function login(app: FastifyInstance, username: string) {
   const response = await app.inject({
     method: 'POST',
@@ -447,6 +537,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
   let app: FastifyInstance;
   let workspaceRoot: string;
   let previousWorkspaceRoot: string | undefined;
+  const originalFetch = globalThis.fetch;
 
   beforeEach(async () => {
     previousWorkspaceRoot = process.env.OPENCLAW_WORKSPACE_ROOT;
@@ -458,6 +549,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
   });
 
   afterEach(async () => {
+    globalThis.fetch = originalFetch;
     await app.close();
     if (previousWorkspaceRoot === undefined) {
       delete process.env.OPENCLAW_WORKSPACE_ROOT;
@@ -465,6 +557,97 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
       process.env.OPENCLAW_WORKSPACE_ROOT = previousWorkspaceRoot;
     }
     rmSync(workspaceRoot, { recursive: true, force: true });
+  });
+
+  it('marks sidecar runtime messages and plan steps completed after final stream events', async () => {
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/agent/status')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      if (url.endsWith('/agent/chat/stream')) {
+        const stream = new ReadableStream({
+          start(controller) {
+            const encoder = new TextEncoder();
+            controller.enqueue(encoder.encode('{"type":"status","status":"running","text":"OpenClaw Gateway event stream connected"}\n'));
+            controller.enqueue(encoder.encode('{"type":"delta","content":"hello"}\n'));
+            controller.enqueue(encoder.encode('{"type":"final","ok":true,"runtimeType":"openclaw","content":"hello","exitCode":0}\n'));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const sidecarApp = buildApp({
+      serviceToken: 'dev-token',
+      cors: { origin: '*' },
+      device: {
+        name: 'test',
+        id: 'test',
+        version: '0.1.0',
+        publicBaseUrl: '',
+        deploymentMode: 'test',
+      },
+      modelProvider: {
+        type: 'openai-compatible',
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        model: 'test-model',
+      },
+      features: {
+        pwa: false,
+        desktopShell: false,
+        runtimeContainers: true,
+      },
+      runtime: {
+        defaultType: 'legacy-openclaw',
+        sidecarUrl: 'http://sidecar.local',
+        sidecarRequestTimeoutMs: 5_000,
+      },
+      openclaw: {
+        wsUrl: 'ws://127.0.0.1:18789',
+        requestTimeoutMs: 5_000,
+        autoStart: false,
+        autoRegisterPlugin: false,
+        deviceIdentityPath: '.openclaw-device.json',
+        clientId: 'gateway-client',
+        clientMode: 'backend',
+        scopes: ['operator.read', 'operator.write'],
+      },
+    });
+    await sidecarApp.ready();
+
+    try {
+      const userA = await login(sidecarApp, 'alice');
+      const task = await createTask(sidecarApp, userA.token, 'Sidecar final should stop spinner');
+
+      await sendUserMessage(sidecarApp, userA.token, task.id, task.userInput);
+
+      await waitForCondition(async () => {
+        const taskResponse = await sidecarApp.inject({
+          method: 'GET',
+          url: `/api/tasks/${task.id}`,
+          headers: { authorization: `Bearer ${userA.token}` },
+        });
+        expect(taskResponse.json<Task>().status).toBe('completed');
+      });
+
+      const messagesResponse = await sidecarApp.inject({
+        method: 'GET',
+        url: `/api/tasks/${task.id}/messages`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+      const assistantMessage = messagesResponse.json<Message[]>().find((message) => message.role === 'assistant');
+
+      expect(assistantMessage).toMatchObject({
+        content: 'hello',
+        status: 'completed',
+      });
+      expect(assistantMessage?.planSteps?.every((step) => step.status !== 'running' && step.status !== 'pending')).toBe(true);
+    } finally {
+      await sidecarApp.close();
+    }
   });
 
   it('authenticates test users and returns the user agent', async () => {
@@ -515,6 +698,199 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     });
     expect(gateway.calls.some((call) => call.method === 'agents.create')).toBe(false);
     expect(gateway.calls.some((call) => call.method === 'agents.update')).toBe(false);
+  });
+
+  it('provisions and starts a dedicated sidecar container during registration when enabled', async () => {
+    const fakeHostRuntime = new FakeHostRuntime();
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const provisionApp = buildApp(testAppConfig({
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: true,
+        startProvisionedContainers: true,
+      },
+    }), {
+      hostRuntime: fakeHostRuntime,
+    });
+    await provisionApp.ready();
+
+    try {
+      const response = await provisionApp.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: {
+          username: 'container-user',
+          name: 'Container User',
+          password: 'dev-password',
+        },
+      });
+
+      expect(response.statusCode).toBe(201);
+      const body = response.json<LoginResponse & { agentProvisioning?: { ok: boolean; status: string } }>();
+      expect(body.agentProvisioning).toEqual({ ok: true, status: 'started' });
+      expect(body.agent).toMatchObject({
+        runtimeType: 'sidecar',
+        templateId: 'openclaw-standard',
+        hostId: 'fake-host',
+        status: 'idle',
+      });
+      expect(body.agent?.containerName).toMatch(/^xuanzhi-agent-agent_/);
+      expect(body.agent?.volumeName).toMatch(/^xuanzhi-agent-workspace-agent_/);
+      expect(body.agent?.sidecarUrl).toBe(body.agent?.sidecarInternalUrl);
+      expect(fakeHostRuntime.created).toHaveLength(1);
+      expect(fakeHostRuntime.created[0]).toMatchObject({
+        networkName: 'xuanzhi-agent-net',
+        template: expect.objectContaining({ id: 'openclaw-standard' }),
+      });
+      expect(fakeHostRuntime.started).toEqual([body.agent?.containerName]);
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        new URL('/health', `${body.agent?.sidecarUrl}/`),
+        expect.objectContaining({ method: 'GET' }),
+      );
+    } finally {
+      await provisionApp.close();
+    }
+  });
+
+  it('keeps registration successful and marks the agent errored when container provisioning fails', async () => {
+    const fakeHostRuntime = new FakeHostRuntime();
+    fakeHostRuntime.failCreate = true;
+
+    const provisionApp = buildApp(testAppConfig({
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: true,
+        startProvisionedContainers: true,
+      },
+    }), {
+      hostRuntime: fakeHostRuntime,
+    });
+    await provisionApp.ready();
+
+    try {
+      const response = await provisionApp.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: {
+          username: 'failed-container-user',
+          name: 'Failed Container User',
+          password: 'dev-password',
+        },
+      });
+
+      expect(response.statusCode).toBe(201);
+      const body = response.json<LoginResponse & {
+        agentProvisioning?: { ok: boolean; status: string; error?: string };
+      }>();
+      expect(body.user.username).toBe('failed-container-user');
+      expect(body.agent).toMatchObject({
+        runtimeType: 'sidecar',
+        templateId: 'openclaw-standard',
+        status: 'error',
+      });
+      expect(body.agentProvisioning).toMatchObject({
+        ok: false,
+        status: 'failed',
+        error: 'docker create failed',
+      });
+      expect(fakeHostRuntime.created).toHaveLength(0);
+      expect(fakeHostRuntime.started).toHaveLength(0);
+    } finally {
+      await provisionApp.close();
+    }
+  });
+
+  it('initializes an existing registered agent after template selection', async () => {
+    const fakeHostRuntime = new FakeHostRuntime();
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const provisionApp = buildApp(testAppConfig({
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: true,
+      },
+    }), {
+      hostRuntime: fakeHostRuntime,
+    });
+    await provisionApp.ready();
+
+    try {
+      const registered = await provisionApp.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: {
+          username: 'template-picker-user',
+          name: 'Template Picker User',
+          password: 'dev-password',
+        },
+      });
+      const loginBody = registered.json<LoginResponse>();
+      expect(loginBody.agent?.profile).toBeNull();
+
+      const response = await provisionApp.inject({
+        method: 'POST',
+        url: `/api/agents/${loginBody.agent?.id}/initialize`,
+        headers: { authorization: `Bearer ${loginBody.token}` },
+        payload: {
+          templateId: 'openclaw-standard',
+          profile: {
+            version: 1,
+            agentName: 'Template Picker Agent',
+            identity: {
+              displayName: 'Template Picker User',
+              role: '密码学研究员',
+              organization: '玄知实验室',
+              researchFields: ['密码协议'],
+              experience: 'expert',
+            },
+            requirements: {
+              tone: '工程务实',
+              depth: '深度研究',
+              language: 'zh-CN',
+              autoMode: true,
+              expertDomains: ['密码协议'],
+            },
+            access: {
+              role: 'user',
+              isolatedWorkspace: true,
+            },
+          },
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json<{
+        agent: LoginResponse['agent'];
+        provisioning: { ok: boolean; status: string };
+      }>();
+      expect(body.provisioning).toEqual({ ok: true, status: 'ready' });
+      expect(body.agent).toMatchObject({
+        status: 'idle',
+        templateId: 'openclaw-standard',
+        profile: expect.objectContaining({ agentName: 'Template Picker Agent' }),
+      });
+      expect(fakeHostRuntime.created).toHaveLength(1);
+      expect(fakeHostRuntime.started).toEqual([body.agent?.containerName]);
+    } finally {
+      await provisionApp.close();
+    }
   });
 
   it('binds tasks to currentUser and keeps task lists isolated', async () => {
@@ -2010,7 +2386,15 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     const outsidePath = join(workspaceRoot, 'linked-secret.txt');
     mkdirSync(workspace, { recursive: true });
     writeFileSync(outsidePath, 'linked outside secret', 'utf8');
-    symlinkSync(outsidePath, join(workspace, 'outside-link.txt'));
+    try {
+      symlinkSync(outsidePath, join(workspace, 'outside-link.txt'));
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? (error as { code?: string }).code : undefined;
+      if (code === 'EPERM') {
+        return;
+      }
+      throw error;
+    }
 
     await sendUserMessage(app, userA.token, task.id, 'outside-link.txt');
 

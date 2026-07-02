@@ -1,6 +1,6 @@
 {
   "id": "openclaw-standard",
-  "name": "OpenClaw 标准版",
+  "name": "OpenClaw Standard",
   "runtimeType": "openclaw",
   "version": "2026.6.10-baseline",
   "image": "xuanzhi/agent-openclaw:2026.6.10-baseline",

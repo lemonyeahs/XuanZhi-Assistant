@@ -8,8 +8,8 @@ import * as messageApi from '../../services/messageApi';
 import { subscribeTaskStream } from '../../services/streamClient';
 import * as taskApi from '../../services/taskApi';
 import {
+  mergeTaskMessagesRecord,
   replaceTaskRecord,
-  replaceTaskMessagesRecord,
   upsertById,
   upsertTaskMessageRecordItem,
   upsertTaskRecordItem,
@@ -191,7 +191,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
     ]);
 
     setTasks((current) => upsertById(current, task));
-    setMessagesByTask((current) => replaceTaskMessagesRecord(current, taskId, messages));
+    setMessagesByTask((current) => mergeTaskMessagesRecord(current, taskId, messages));
     setApprovalsByTask((current) => replaceTaskRecord(current, taskId, approvals));
     setFilesByTask((current) => replaceTaskRecord(current, taskId, taskFiles));
     setFiles((current) => {
@@ -383,7 +383,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
         setMessagesByTask((current) => upsertTaskMessageRecordItem(current, task.id, createdMessage));
         setContextFiles([]);
         // Runtime 的首轮事件可能早于浏览器完成 SSE 建连；这里主动刷新一次快照。
-        await loadTaskSnapshot(task.id);
+        void loadTaskSnapshot(task.id);
         await refreshTasks(task.agentId ?? activeAgentId);
         setWorkspaceView('chat');
       } catch (error) {

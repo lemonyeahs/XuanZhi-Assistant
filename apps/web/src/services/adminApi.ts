@@ -1,5 +1,5 @@
 import { authFetch } from './apiClient';
-import type { Agent, Task, User } from '../types/protocol';
+import type { Agent, AgentContainerStatus, Task, User } from '../types/protocol';
 
 export type AdminStats = {
   users: number;
@@ -13,6 +13,28 @@ export type AdminStats = {
   gateway?: {
     connected: boolean;
     endpoint?: string;
+  };
+};
+
+export type AdminRuntimeAgent = {
+  user?: User;
+  agent: Agent;
+  container: AgentContainerStatus & { error?: string };
+  sidecar: {
+    ok: boolean;
+    status?: {
+      ok?: boolean;
+      runtimeType?: string;
+      modelProvider?: string;
+      model?: string | null;
+      capabilities?: string[];
+    };
+    error?: string;
+  } | null;
+  model: {
+    provider: string;
+    baseUrl?: string;
+    name?: string;
   };
 };
 
@@ -30,4 +52,8 @@ export function listTasks() {
 
 export function getStats() {
   return authFetch<AdminStats>('/api/admin/stats');
+}
+
+export function listRuntimeAgents() {
+  return authFetch<AdminRuntimeAgent[]>('/api/admin/runtime/agents');
 }

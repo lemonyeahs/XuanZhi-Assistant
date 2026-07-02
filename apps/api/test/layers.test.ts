@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createAppDependencies } from '../src/app/dependencies.js';
+import { mergeLocalAndSessionTask } from '../src/services/taskService.js';
 
 describe('backend layers', () => {
   it('creates tasks through the service layer and publishes the created event', () => {
@@ -46,5 +47,31 @@ describe('backend layers', () => {
       role: 'assistant',
     });
     expect(dependencies.store.listEvents(task.id).map((event) => event.type)).toContain('task.completed');
+  });
+
+  it('lets completed session projections close a locally running task', async () => {
+    const dependencies = createAppDependencies();
+    const agent = dependencies.store.createAgent({
+      userId: 'user_a',
+      name: 'OpenClaw main',
+      gatewayAgentId: 'main',
+      workspace: 'workspace-main',
+    });
+    const task = dependencies.store.createTask({
+      userId: 'user_a',
+      agentId: agent.id,
+      sessionKey: 'agent:main:task:task_running_projection',
+      title: 'Running projection',
+      userInput: 'Running projection',
+      intent: 'general',
+    });
+    dependencies.store.updateTaskStatus(task.id, 'running');
+    const sessionTask = {
+      ...task,
+      status: 'completed',
+      updatedAt: new Date(Date.now() + 1_000).toISOString(),
+    } as const;
+
+    expect(mergeLocalAndSessionTask(dependencies.store.getOwnedTask(task.id, 'user_a'), sessionTask).status).toBe('completed');
   });
 });

@@ -1,13 +1,6 @@
-import type { Agent } from '@xuanzhi/shared/protocol';
+import type { Agent, AgentTemplate } from '@xuanzhi/shared/protocol';
 
-export type AgentTemplate = {
-  id: string;
-  name: string;
-  runtimeType: string;
-  image: string;
-  sidecarPort: number;
-  capabilities: string[];
-};
+export type { AgentTemplate };
 
 export type AgentContainerSpec = {
   agent: Agent;
@@ -31,6 +24,16 @@ export type ContainerStatus = {
   containerId?: string;
   containerName: string;
   health?: string;
+  image?: string;
+  memoryLimitBytes?: number;
+  nanoCpus?: number;
+  pidsLimit?: number;
+  mounts?: Array<{
+    name?: string;
+    source?: string;
+    destination: string;
+    type?: string;
+  }>;
 };
 
 export interface HostRuntime {

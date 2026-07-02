@@ -1,4 +1,12 @@
 import type { Agent, MessagePlanStep, MessageToolCall } from '@xuanzhi/shared/protocol';
+import type {
+  AgentRuntimeClient,
+  RuntimeChatInput,
+  RuntimeEvent,
+  RuntimeFinalEvent,
+  RuntimeHealth,
+  RuntimeStatus,
+} from './runtimeProtocol.js';
 
 export type SidecarHealth = {
   ok: boolean;
@@ -6,6 +14,7 @@ export type SidecarHealth = {
   sidecarProtocolVersion?: number;
   workspace?: string;
   gatewayUrl?: string;
+  capabilities?: string[];
 };
 
 export type SidecarStatus = {
@@ -14,6 +23,8 @@ export type SidecarStatus = {
   modelProvider?: string;
   model?: string | null;
   manifest?: unknown;
+  sidecarProtocolVersion?: number;
+  capabilities?: string[];
 };
 
 export type SidecarChatResult = {
@@ -29,7 +40,68 @@ export type SidecarChatResult = {
   toolCalls?: MessageToolCall[];
 };
 
-export class SidecarClient {
+export type SidecarChatStreamEvent =
+  | {
+      type: 'status';
+      status?: 'pending' | 'running' | 'success' | 'error';
+      text?: string;
+      runtimeType?: string;
+    }
+  | {
+      type: 'delta';
+      content?: string;
+      text?: string;
+      raw?: string;
+    }
+  | {
+      type: 'raw';
+      raw?: string;
+    }
+  | {
+      type: 'tool';
+      id?: string;
+      name?: string;
+      status?: 'running' | 'done' | 'error';
+      arguments?: unknown;
+      result?: string;
+      isError?: boolean;
+      raw?: unknown;
+    }
+  | {
+      type: 'file.created';
+      path?: string;
+      name?: string;
+      mimeType?: string;
+      sizeBytes?: number;
+      raw?: unknown;
+    }
+  | ({
+      type: 'final';
+    } & SidecarChatResult)
+  | ({
+      type: 'error';
+    } & Partial<SidecarChatResult>);
+
+export type SidecarChatInput = RuntimeChatInput;
+
+export type SidecarProfileFile = {
+  name: string;
+  content: string;
+};
+
+export type SidecarConfigureInput = {
+  agentId: string;
+  templateId?: string;
+  profile?: Agent['profile'];
+  model?: {
+    provider?: string;
+    baseUrl?: string;
+    name?: string;
+  };
+  files?: SidecarProfileFile[];
+};
+
+export class SidecarClient implements AgentRuntimeClient {
   constructor(
     private readonly baseUrl: string,
     private readonly timeoutMs = 30_000,
@@ -43,23 +115,114 @@ export class SidecarClient {
     return new SidecarClient(baseUrl, timeoutMs);
   }
 
-  async health(timeoutMs?: number) {
-    return this.request<SidecarHealth>('GET', '/health', undefined, timeoutMs);
+  async health(timeoutMs?: number): Promise<RuntimeHealth> {
+    const health = await this.request<SidecarHealth>('GET', '/health', undefined, timeoutMs);
+    return {
+      ok: health.ok,
+      runtimeType: health.runtimeType,
+      protocolVersion: health.sidecarProtocolVersion,
+      workspace: health.workspace,
+      capabilities: health.capabilities,
+      raw: health,
+    };
   }
 
-  async status(timeoutMs?: number) {
-    return this.request<SidecarStatus>('GET', '/agent/status', undefined, timeoutMs);
+  async status(timeoutMs?: number): Promise<RuntimeStatus> {
+    const status = await this.request<SidecarStatus>('GET', '/agent/status', undefined, timeoutMs);
+    return {
+      ok: status.ok,
+      runtimeType: status.runtimeType,
+      modelProvider: status.modelProvider,
+      model: status.model,
+      manifest: status.manifest,
+      capabilities: status.capabilities,
+      raw: status,
+    };
   }
 
-  async chat(input: {
-    message: string;
-    taskId: string;
-    sessionKey?: string;
-    agentId: string;
-    userId: string;
-    model?: string;
-  }) {
+  async chat(input: RuntimeChatInput, onEvent: (event: RuntimeEvent) => void): Promise<RuntimeFinalEvent> {
+    const final = await this.chatStream(input, (event) => onEvent(normalizeSidecarEvent(event)));
+    return normalizeSidecarFinal(final);
+  }
+
+  async chatOnce(input: SidecarChatInput) {
     return this.request<SidecarChatResult>('POST', '/agent/chat', input);
+  }
+
+  async writeProfileFiles(files: SidecarProfileFile[]) {
+    return this.request<{ ok: boolean; workspace?: string; written?: string[] }>(
+      'POST',
+      '/agent/profile-files',
+      { files },
+    );
+  }
+
+  async configure(input: SidecarConfigureInput) {
+    return this.request<{ ok: boolean; workspace?: string; written?: string[] }>(
+      'POST',
+      '/agent/configure',
+      input,
+    );
+  }
+
+  private async chatStream(input: SidecarChatInput, onEvent: (event: SidecarChatStreamEvent) => void) {
+    const response = await fetch(new URL('/agent/chat/stream', this.normalizedBaseUrl()), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      const payload = text ? JSON.parse(text) as { error?: string } : {};
+      throw new Error(payload.error || `Sidecar stream request failed: ${response.status}`);
+    }
+    if (!response.body) {
+      throw new Error('Sidecar stream response has no body');
+    }
+
+    const decoder = new TextDecoder();
+    const reader = response.body.getReader();
+    let buffer = '';
+    let finalEvent: SidecarChatStreamEvent | undefined;
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const event = parseStreamLine(line);
+          if (!event) continue;
+          onEvent(event);
+          if (event.type === 'final' || event.type === 'error') {
+            finalEvent = event;
+          }
+        }
+      }
+
+      buffer += decoder.decode();
+      const event = parseStreamLine(buffer);
+      if (event) {
+        onEvent(event);
+        if (event.type === 'final' || event.type === 'error') {
+          finalEvent = event;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (finalEvent?.type === 'error') {
+      throw new Error(finalEvent.error || finalEvent.stderr || 'Agent sidecar returned an error');
+    }
+    if (finalEvent?.type !== 'final') {
+      throw new Error('Agent sidecar stream ended without a final event');
+    }
+    return finalEvent;
   }
 
   private async request<T>(method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<T> {
@@ -89,4 +252,84 @@ export class SidecarClient {
   private normalizedBaseUrl() {
     return this.baseUrl.endsWith('/') ? this.baseUrl : `${this.baseUrl}/`;
   }
+}
+
+function parseStreamLine(line: string): SidecarChatStreamEvent | undefined {
+  const trimmed = line.trim();
+  if (!trimmed) return undefined;
+  return JSON.parse(trimmed) as SidecarChatStreamEvent;
+}
+
+function normalizeSidecarEvent(event: SidecarChatStreamEvent): RuntimeEvent {
+  if (event.type === 'status') {
+    return {
+      type: 'status',
+      status: event.status,
+      text: event.text || 'Agent runtime is running',
+      runtimeType: event.runtimeType,
+      raw: event,
+    };
+  }
+  if (event.type === 'delta') {
+    return {
+      type: 'text.delta',
+      content: event.content || event.text || '',
+      raw: event,
+    };
+  }
+  if (event.type === 'final') {
+    return normalizeSidecarFinal(event);
+  }
+  if (event.type === 'tool') {
+    return {
+      type: 'tool',
+      id: event.id,
+      name: event.name || 'runtime-tool',
+      status: event.status || 'running',
+      arguments: event.arguments,
+      result: event.result,
+      isError: event.isError,
+      raw: event.raw ?? event,
+    };
+  }
+  if (event.type === 'file.created') {
+    if (!event.path) {
+      return { type: 'raw', raw: event };
+    }
+    return {
+      type: 'file.created',
+      path: event.path,
+      name: event.name,
+      mimeType: event.mimeType,
+      sizeBytes: event.sizeBytes,
+      raw: event.raw ?? event,
+    };
+  }
+  if (event.type === 'error') {
+    return {
+      type: 'error',
+      message: event.error || event.stderr || 'Agent sidecar returned an error',
+      content: event.output || event.content || event.message,
+      runtimeType: event.runtimeType,
+      exitCode: event.exitCode,
+      raw: event,
+    };
+  }
+  return {
+    type: 'raw',
+    raw: event.raw ?? event,
+  };
+}
+
+function normalizeSidecarFinal(event: Extract<SidecarChatStreamEvent, { type: 'final' }>): RuntimeFinalEvent {
+  return {
+    type: 'final',
+    ok: event.ok,
+    content: event.output || event.content || event.message || '',
+    runtimeType: event.runtimeType,
+    exitCode: event.exitCode,
+    planSteps: event.planSteps,
+    toolCalls: event.toolCalls,
+    raw: event,
+  };
 }

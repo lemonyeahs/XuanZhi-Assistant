@@ -1,5 +1,5 @@
 import { authFetch } from './apiClient';
-import type { Agent, Task, XuanzhiAgentProfile } from '../types/protocol';
+import type { Agent, AgentTemplate, Task, XuanzhiAgentProfile } from '../types/protocol';
 
 export type OpenClawProfileFile = {
   name: string;
@@ -17,6 +17,10 @@ export type OpenClawAgentProfile = {
 
 export function listAgents() {
   return authFetch<Agent[]>('/api/agents');
+}
+
+export function listAgentTemplates() {
+  return authFetch<AgentTemplate[]>('/api/agent-templates');
 }
 
 export function getAgent(agentId: string) {
@@ -46,6 +50,23 @@ export function updateAgentProfile(agentId: string, profile: XuanzhiAgentProfile
   return authFetch<Agent>(`/api/agents/${agentId}/profile`, {
     method: 'PATCH',
     body: JSON.stringify({ profile }),
+  });
+}
+
+export function initializeAgent(agentId: string, input: {
+  templateId: string;
+  profile: XuanzhiAgentProfile;
+}) {
+  return authFetch<{
+    agent: Agent;
+    provisioning: {
+      ok: boolean;
+      status: 'shared-sidecar' | 'prepared' | 'ready' | 'failed';
+      error?: string;
+    };
+  }>(`/api/agents/${agentId}/initialize`, {
+    method: 'POST',
+    body: JSON.stringify(input),
   });
 }
 

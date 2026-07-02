@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { Agent } from '@xuanzhi/shared/protocol';
 
 import type { AppDependencies } from '../app/dependencies.js';
 import { createXuanzhiWorkspacePath } from '../agents/workspace.js';
@@ -20,6 +21,31 @@ function defaultAgentOptions(username: string) {
     : runtimeDefaults;
 }
 
+async function provisionRegisteredAgent(agent: Agent, dependencies: AppDependencies) {
+  if (!dependencies.config.features.runtimeContainers || !dependencies.config.runtime.provisionOnRegister) {
+    return { agent };
+  }
+
+  try {
+    const prepared = await dependencies.services.hostRuntime.prepareAgentContainer(agent.id, agent.templateId);
+    if (!dependencies.config.runtime.startProvisionedContainers) {
+      return { agent: prepared, provisioning: { ok: true, status: 'prepared' as const } };
+    }
+    const started = await dependencies.services.hostRuntime.startAgentContainer(prepared.id);
+    return { agent: started, provisioning: { ok: true, status: 'started' as const } };
+  } catch (error) {
+    const failed = dependencies.services.agents.updateAgentStatus(agent.id, 'error') ?? agent;
+    return {
+      agent: failed,
+      provisioning: {
+        ok: false,
+        status: 'failed' as const,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    };
+  }
+}
+
 export function registerAuthRoutes(app: FastifyInstance, dependencies: AppDependencies) {
   app.post('/api/auth/register', async (request, reply) => {
     const body = request.body as { username?: string; name?: string; password?: string };
@@ -34,9 +60,13 @@ export function registerAuthRoutes(app: FastifyInstance, dependencies: AppDepend
       defaultAgentName(username),
       defaultAgentOptions(username),
     );
-    result.data.agent = agent;
+    const provisioned = await provisionRegisteredAgent(agent, dependencies);
+    result.data.agent = provisioned.agent;
 
-    return reply.status(201).send(result.data);
+    return reply.status(201).send({
+      ...result.data,
+      agentProvisioning: provisioned.provisioning,
+    });
   });
 
   app.post('/api/auth/login', async (request, reply) => {

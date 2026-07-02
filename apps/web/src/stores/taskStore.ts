@@ -96,6 +96,54 @@ export function replaceTaskMessagesRecord(
   };
 }
 
+function shouldPreferCurrentMessage(current: Message, next: Message) {
+  const currentHasRuntimeState = (
+    current.status === 'streaming'
+    || (current.planSteps?.length ?? 0) > 0
+    || (current.toolCalls?.length ?? 0) > 0
+  );
+  const nextHasRuntimeState = (
+    next.status === 'streaming'
+    || (next.planSteps?.length ?? 0) > 0
+    || (next.toolCalls?.length ?? 0) > 0
+  );
+
+  if (current.status === 'streaming' && next.status !== 'completed') {
+    return true;
+  }
+  if (currentHasRuntimeState && !nextHasRuntimeState) {
+    return true;
+  }
+  if (current.content.length > next.content.length && next.status !== 'completed') {
+    return true;
+  }
+
+  return false;
+}
+
+export function mergeTaskMessagesRecord(
+  records: Record<string, Message[]>,
+  taskId: string,
+  snapshotMessages: Message[],
+) {
+  const byId = new Map<string, Message>();
+  for (const message of snapshotMessages) {
+    byId.set(message.id, message);
+  }
+  for (const current of records[taskId] ?? []) {
+    const snapshot = byId.get(current.id);
+    byId.set(
+      current.id,
+      snapshot && !shouldPreferCurrentMessage(current, snapshot) ? snapshot : current,
+    );
+  }
+
+  return {
+    ...records,
+    [taskId]: sortMessagesForDisplay([...byId.values()]),
+  };
+}
+
 export function upsertTaskMessageRecordItem(
   records: Record<string, Message[]>,
   taskId: string,

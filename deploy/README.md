@@ -155,7 +155,7 @@ apps/web/public/runtime-config.json
 标准 OpenClaw Agent 容器模板在：
 
 ```text
-templates/openclaw
+templates/agents/openclaw
 ```
 
 它符合下一代结构：

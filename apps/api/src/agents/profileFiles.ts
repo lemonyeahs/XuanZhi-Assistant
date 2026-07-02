@@ -145,6 +145,8 @@ export function buildProfileFiles(agent: ProfileAgent) {
   ];
 }
 
+export type BuiltProfileFile = ReturnType<typeof buildProfileFiles>[number];
+
 export async function syncAgentProfileFiles(client: GatewayClient, agent: ProfileAgent) {
   if (!agent.gatewayAgentId || !agent.profile) {
     return;

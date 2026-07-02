@@ -1,102 +1,71 @@
-# 玄知助手
+# 玄知助理
 
-玄知助手是一个面向密码学研究与工程场景的多用户 Agent 工作台。当前架构已经切换为“前端/后端/ OpenClaw Gateway”三层模式：前端只连接玄知后端，后端长期连接 OpenClaw，并把用户消息派发到对应的 OpenClaw Agent session。
+玄知助理当前主线是一个多用户、多 Agent 的容器化工作台。目标不是只接入 OpenClaw，而是建立一套统一后端，让 OpenClaw、OpenCode、专业领域 Agent 等都能通过同一套 Sidecar Runtime 协议接入。
 
 ## 当前链路
 
 ```text
-用户登录或注册
-  -> 后端为用户绑定唯一 Agent
-  -> 后端为 Agent 分配独立 workspace
-  -> 用户发送消息
-  -> 后端保存 task/message
-  -> 后端通过 OpenClaw Gateway 创建或复用 Agent 与 session
-  -> OpenClaw Agent 执行并通过 Gateway 事件返回
-  -> 后端写入 message/event/artifact/approval
-  -> 前端通过 SSE 实时接收当前 task 的更新
+用户浏览器
+  -> nginx :8080
+  -> web 前端
+  -> api 统一后端
+  -> AgentOrchestrator
+  -> Agent Sidecar :8787
+  -> 具体 Runtime：OpenClaw / 后续其它 Agent
+  -> 模型服务：OpenAI-compatible / vLLM
 ```
 
-后端不再提供本地模拟执行器或 direct model runtime 作为主路径。所有对话执行都应经过 OpenClaw Gateway。
-
-## 技术栈
-
-- 包管理器：`pnpm`，通过 `corepack` 固定版本
-- 前端：React + Vite + TypeScript + Ant Design
-- 后端：Node.js + Fastify + TypeScript
-- 测试：Vitest
-- 共享协议：`packages/shared`
-- OpenClaw 上报插件：`plugins/xuanzhi-artifacts`
+当前一体机 Compose 基线仍使用共享 `openclaw-sidecar` 保证产品可用。正式目标是“一个用户的一个 Agent 实例一个容器，一个实例一个独立 volume”。
 
 ## 目录结构
 
 ```text
-.
-|-- apps/
-|   |-- api/                 # Fastify 后端 API
-|   `-- web/                 # React + Vite 前端工作台
-|-- packages/
-|   `-- shared/              # 前后端共享协议类型
-|-- plugins/
-|   `-- xuanzhi-artifacts/   # OpenClaw 上报插件
-|-- docs/
-|   `-- OpenClaw后端连接配置.md
-|-- AGENTS.md                # 给其他设备/AI 优先读取的项目说明
-|-- package.json
-`-- pnpm-workspace.yaml
+apps/
+  api/                         Fastify 后端、认证、任务、Agent 调度
+  web/                         React + Vite 前端
+
+packages/
+  shared/                      前后端共享类型
+
+templates/
+  agents/
+    openclaw/                  OpenClaw Agent 镜像模板
+
+deploy/
+  docker-compose.server.yml    一体机/服务器部署基线
+  nginx/                       反向代理配置
+  smoke-*.sh                   运行验收脚本
+
+docs/
+  Agent模板实例与存储分配设计.md
+  统一Agent Runtime协议.md
+  下一代平台设计/
+  过去架构归档/
 ```
 
-## 用户与 Agent 模型
-
-- 一个用户对应一个玄知 Agent。
-- 用户注册后，后端自动创建本地 Agent。
-- Agent 的 workspace 使用 `xuanzhi-user-<userId>`，用于在 OpenClaw 侧隔离用户数据。
-- 登录、注册和 `/api/auth/me` 都会返回当前用户的 Agent。
-- 普通用户不能手动创建多个 Agent；管理员可以通过管理接口创建和查看。
-- 初始化向导会收集用户身份、角色、单位、研究方向、回复风格、分析深度和助理名称，并保存为 Agent profile。
-
-## OpenClaw 后端连接
-
-默认 Gateway 地址：
+## Docker 与 Agent 分配
 
 ```text
-ws://127.0.0.1:18789
+镜像 image      公共模板，所有用户可复用
+容器 container  某个 Agent 实例的运行进程
+volume          某个 Agent 实例的持久化工作区
+数据库          用户、模板、实例、容器、状态索引
 ```
 
-如果玄知后端和 OpenClaw 都运行在 WSL/Linux 中，后端默认直接访问同一环境的 `127.0.0.1:18789`。后端使用 Gateway token 完成首次配对，并生成设备身份文件用于后续持久连接。
-
-新设备接入：
-
-1. 复制 `apps/api/.env.example` 为 `apps/api/.env`。
-
-   ```bash
-   cp apps/api/.env.example apps/api/.env
-   ```
-
-2. 在 OpenClaw 所在环境执行：
-
-   ```bash
-   openclaw config get gateway.auth.token
-   ```
-
-3. 将 token 写入 `apps/api/.env` 的 `OPENCLAW_PASSWORD`。
-4. 启动后端：
-
-   ```bash
-   corepack pnpm dev:api
-   ```
-
-5. 保留自动生成的 `apps/api/.openclaw-device.json`。这是当前设备的稳定身份，不要提交到仓库。
-
-完整说明见：
+OpenClaw 模板源码在：
 
 ```text
-AGENTS.md
-docs/OpenClaw后端连接配置.md
+templates/agents/openclaw
+```
+
+容器内部约定：
+
+```text
+/app          镜像内程序层
+/workspace    Agent 实例持久化数据层
 ```
 
 ## 常用命令
-
-以下命令默认在 Linux/WSL shell 中执行。
 
 安装依赖：
 
@@ -104,60 +73,43 @@ docs/OpenClaw后端连接配置.md
 corepack pnpm install
 ```
 
-启动前后端：
+开发启动：
 
 ```bash
 corepack pnpm dev
 ```
 
-只启动后端：
-
-```bash
-corepack pnpm dev:api
-```
-
-只启动前端：
-
-```bash
-corepack pnpm dev:web
-```
-
-构建全部 workspace：
+构建：
 
 ```bash
 corepack pnpm build
 ```
 
-运行测试：
+测试：
 
 ```bash
 corepack pnpm test
 ```
 
-## 关键环境变量
+一体机部署：
 
 ```bash
-PORT=3000
-HOST=127.0.0.1
-
-XUANZHI_API_TOKEN=dev-token
-
-OPENCLAW_WS_URL=ws://127.0.0.1:18789
-OPENCLAW_PASSWORD=<OpenClaw Gateway token>
-OPENCLAW_REQUEST_TIMEOUT=15000
-OPENCLAW_DEVICE_IDENTITY_PATH=.openclaw-device.json
-OPENCLAW_CLIENT_ID=gateway-client
-OPENCLAW_CLIENT_MODE=backend
-OPENCLAW_SCOPES=operator.read,operator.write,operator.admin
+docker compose --env-file deploy/.env.server -f deploy/docker-compose.server.yml up -d --build
 ```
 
-`OPENCLAW_PASSWORD` 和 `.openclaw-device.json` 都是本机私密配置，不应提交。
+Sidecar 流式验收：
 
-## 开发约定
+```bash
+bash deploy/smoke-runtime-sidecar-stream.sh
+```
 
-- 默认中文沟通和中文文档。
-- 不在前端保存 OpenClaw token。
-- 不让前端直接连接 OpenClaw Gateway。
-- 后端根据登录态决定用户归属，插件和前端 payload 中的 `userId` 不可信。
-- SSE 只按当前登录用户可访问的 task 建连。
-- OpenClaw Gateway 连接状态可通过 `/api/gateway/status` 查看。
+## 当前重要文档
+
+```text
+docs/Agent模板实例与存储分配设计.md
+docs/统一Agent Runtime协议.md
+docs/基础设施与协作开发交接.md
+docs/开发任务优先级清单.md
+```
+
+新开发优先遵守这些文档。`docs/过去架构归档/` 只作为历史参考。

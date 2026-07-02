@@ -56,10 +56,18 @@ fi
 openclaw config set gateway.auth.mode token >/dev/null 2>&1 || true
 openclaw config set gateway.auth.token "${OPENCLAW_GATEWAY_TOKEN:-xuanzhi-sidecar-dev-token}" >/dev/null 2>&1 || true
 
-openclaw gateway run \
-  --bind loopback \
-  --port "$OPENCLAW_GATEWAY_PORT" \
-  --allow-unconfigured &
+start_gateway() {
+  openclaw gateway run \
+    --host 0.0.0.0 \
+    --port "$OPENCLAW_GATEWAY_PORT" \
+    --allow-unconfigured \
+  || exec openclaw gateway run \
+    --bind loopback \
+    --port "$OPENCLAW_GATEWAY_PORT" \
+    --allow-unconfigured
+}
+
+start_gateway &
 
 gateway_pid="$!"
 

@@ -4,6 +4,7 @@ import type { AppConfig } from '../config/env.js';
 import type { MemoryStore } from '../repositories/memoryStore.js';
 import { getAgentTemplate, builtinAgentTemplates } from '../runtime/agentTemplates.js';
 import type { HostRuntime } from '../runtime/hostRuntime.js';
+import { SidecarClient } from '../runtime/sidecarClient.js';
 
 export function createHostRuntimeService(input: {
   store: MemoryStore;
@@ -30,6 +31,29 @@ export function createHostRuntimeService(input: {
     return template;
   }
 
+  async function waitForSidecarReady(sidecarUrl: string) {
+    const client = new SidecarClient(sidecarUrl, config.runtime.sidecarRequestTimeoutMs);
+    const deadline = Date.now() + 45_000;
+    let lastError: unknown;
+
+    while (Date.now() < deadline) {
+      try {
+        const health = await client.health(2_000);
+        if (health.ok) {
+          return health;
+        }
+        lastError = new Error('Sidecar health returned ok=false');
+      } catch (error) {
+        lastError = error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Timed out waiting for Agent sidecar health check');
+  }
+
   return {
     listTemplates() {
       return builtinAgentTemplates;
@@ -53,7 +77,7 @@ export function createHostRuntimeService(input: {
         containerName: ref.containerName,
         volumeName: ref.volumeName,
         sidecarInternalUrl: ref.sidecarInternalUrl,
-        sidecarUrl: agent.sidecarUrl,
+        sidecarUrl: ref.sidecarInternalUrl,
       }) ?? agent;
     },
 
@@ -63,6 +87,10 @@ export function createHostRuntimeService(input: {
         throw new Error('Agent container is not prepared');
       }
       await hostRuntime.startAgentContainer(agent.containerName);
+      const sidecarUrl = agent.sidecarUrl?.trim() || agent.sidecarInternalUrl?.trim();
+      if (sidecarUrl) {
+        await waitForSidecarReady(sidecarUrl);
+      }
       return store.updateAgentStatus(agent.id, 'idle') ?? agent;
     },
 
@@ -85,6 +113,30 @@ export function createHostRuntimeService(input: {
         };
       }
       return hostRuntime.inspectAgentContainer(agent.containerName);
+    },
+
+    async listAgentContainerSnapshots() {
+      const agents = store.listAgents();
+      return Promise.all(
+        agents.map(async (agent) => {
+          const status = agent.containerName
+            ? await hostRuntime.inspectAgentContainer(agent.containerName).catch((error) => ({
+                exists: false,
+                running: false,
+                containerName: agent.containerName ?? '',
+                error: error instanceof Error ? error.message : String(error),
+              }))
+            : {
+                exists: false,
+                running: false,
+                containerName: '',
+              };
+          return {
+            agent,
+            container: status,
+          };
+        }),
+      );
     },
   };
 }

@@ -114,7 +114,7 @@ RUN apt-get update \
 # 这里替换为真实 OpenClaw 安装方式或复制构建产物
 COPY runtime/openclaw /app/runtime/openclaw
 COPY sidecar /app/sidecar
-COPY templates/openclaw/start.sh /app/start.sh
+COPY templates/agents/openclaw/start.sh /app/start.sh
 
 RUN chmod +x /app/start.sh \
   && useradd -m -u 10001 agent

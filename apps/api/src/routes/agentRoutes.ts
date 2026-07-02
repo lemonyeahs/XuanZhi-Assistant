@@ -4,7 +4,7 @@ import type { Agent, AgentRuntimeType, AgentStatus, Task } from '@xuanzhi/shared
 import type { AppDependencies } from '../app/dependencies.js';
 import { getOpenClawClient } from '../agents/openclawClient.js';
 import { readOpenClawAgentFile } from '../agents/openclawNative.js';
-import { syncAgentProfileFiles } from '../agents/profileFiles.js';
+import { buildProfileFiles, syncAgentProfileFiles } from '../agents/profileFiles.js';
 import { createXuanzhiWorkspacePath } from '../agents/workspace.js';
 import { requireUserAuth } from '../http/taskGuards.js';
 import { SidecarClient } from '../runtime/sidecarClient.js';
@@ -70,12 +70,7 @@ function taskFromSidecarMain(agent: Agent): Task {
 }
 
 function isSidecarAgent(agent: Agent, dependencies: AppDependencies) {
-  return Boolean(
-    agent.runtimeType === 'sidecar'
-    || agent.sidecarUrl
-    || dependencies.config.runtime.defaultType === 'sidecar'
-    || dependencies.config.runtime.sidecarUrl
-  );
+  return Boolean(agent.sidecarUrl?.trim() || dependencies.config.runtime.sidecarUrl?.trim());
 }
 
 async function ensureMainSession(agent: Agent) {
@@ -143,6 +138,43 @@ async function syncAgentProfileToGateway(agent: Agent, dependencies: AppDependen
     const message = err instanceof Error ? err.message : String(err);
     console.error('[agents] Gateway profile sync failed:', message);
   }
+}
+
+async function syncAgentProfileToSidecar(agent: Agent, dependencies: AppDependencies) {
+  if (!agent.profile) {
+    return;
+  }
+  const sidecarUrl = agent.sidecarUrl?.trim() || agent.sidecarInternalUrl?.trim();
+  if (!sidecarUrl) {
+    return;
+  }
+
+  const client = new SidecarClient(sidecarUrl, dependencies.config.runtime.sidecarRequestTimeoutMs);
+  const files = buildProfileFiles(agent);
+  await client.configure({
+    agentId: agent.id,
+    templateId: agent.templateId,
+    profile: agent.profile,
+    model: {
+      provider: dependencies.config.modelProvider.type,
+      baseUrl: dependencies.config.modelProvider.baseUrl,
+      name: dependencies.config.modelProvider.model,
+    },
+    files,
+  }).catch(async (error) => {
+    if (!/not found|404/i.test(error instanceof Error ? error.message : String(error))) {
+      throw error;
+    }
+    await client.writeProfileFiles(files);
+  });
+}
+
+async function syncAgentProfileToRuntime(agent: Agent, dependencies: AppDependencies) {
+  if (agent.sidecarUrl?.trim() || agent.sidecarInternalUrl?.trim()) {
+    await syncAgentProfileToSidecar(agent, dependencies);
+    return;
+  }
+  await syncAgentProfileToGateway(agent, dependencies);
 }
 
 function assertAgentAccess(agent: Agent | undefined, userId: string, isAdmin: boolean) {
@@ -276,8 +308,8 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
     }
     if (!agent) return reply.status(404).send({ message: 'Agent 不存在' });
 
-    const sidecarUrl = agent.sidecarUrl ?? dependencies.config.runtime.sidecarUrl;
-    const mode = agent.runtimeType === 'sidecar' || sidecarUrl || dependencies.config.runtime.defaultType === 'sidecar'
+    const sidecarUrl = agent.sidecarUrl?.trim() || dependencies.config.runtime.sidecarUrl?.trim();
+    const mode = sidecarUrl
       ? 'sidecar'
       : 'legacy-openclaw';
     const sidecar = sidecarUrl
@@ -441,8 +473,78 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
       return reply.status(404).send({ message: 'Agent 不存在' });
     }
 
-    void syncAgentProfileToGateway(updated, dependencies);
+    void syncAgentProfileToRuntime(updated, dependencies).catch((error) => {
+      console.error('[agents] Runtime profile sync failed:', error instanceof Error ? error.message : String(error));
+    });
     return updated;
+  });
+
+  app.post('/api/agents/:agentId/initialize', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    const { agentId } = request.params as { agentId: string };
+    const body = request.body as {
+      templateId?: string;
+      profile?: Agent['profile'];
+    };
+
+    const agent = dependencies.services.agents.getAgent(agentId);
+    if (!assertAgentAccess(agent, auth.user.id, auth.user.role === 'admin')) {
+      return reply.status(404).send({ message: 'Agent not found' });
+    }
+    if (!agent) {
+      return reply.status(404).send({ message: 'Agent not found' });
+    }
+
+    let workingAgent = agent;
+    if (body.profile) {
+      const updated = dependencies.services.agents.updateAgentProfile(agentId, body.profile);
+      if (updated) {
+        workingAgent = updated;
+      }
+    }
+
+    const templateId = body.templateId || workingAgent.templateId || 'openclaw-standard';
+    if (!dependencies.config.features.runtimeContainers) {
+      const updated = dependencies.services.agents.updateAgentRuntimeInfo(agentId, {
+        runtimeType: 'sidecar',
+        templateId,
+      }) ?? workingAgent;
+      return {
+        agent: updated,
+        provisioning: {
+          ok: true,
+          status: 'shared-sidecar',
+        },
+      };
+    }
+
+    try {
+      const prepared = await dependencies.services.hostRuntime.prepareAgentContainer(agentId, templateId);
+      const started = dependencies.config.runtime.startProvisionedContainers
+        ? await dependencies.services.hostRuntime.startAgentContainer(prepared.id)
+        : prepared;
+      await syncAgentProfileToRuntime(started, dependencies);
+      return {
+        agent: started,
+        provisioning: {
+          ok: true,
+          status: dependencies.config.runtime.startProvisionedContainers ? 'ready' : 'prepared',
+        },
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const failed = dependencies.services.agents.updateAgentStatus(agentId, 'error') ?? workingAgent;
+      return reply.status(502).send({
+        message: `Agent initialization failed: ${message}`,
+        agent: failed,
+        provisioning: {
+          ok: false,
+          status: 'failed',
+          error: message,
+        },
+      });
+    }
   });
 
   app.post('/api/agents/:agentId/sync-profile', async (request, reply) => {
@@ -457,7 +559,7 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
       return reply.status(400).send({ message: 'Agent profile is not initialized' });
     }
 
-    await syncAgentProfileToGateway(agent, dependencies);
+    await syncAgentProfileToRuntime(agent, dependencies);
     const updated = dependencies.services.agents.getAgent(agentId) ?? agent;
     return updated;
   });

@@ -27,6 +27,8 @@ export type AppConfig = {
     defaultType: 'legacy-openclaw' | 'sidecar';
     sidecarUrl?: string;
     sidecarRequestTimeoutMs: number;
+    provisionOnRegister: boolean;
+    startProvisionedContainers: boolean;
   };
   openclaw: {
     wsUrl: string;
@@ -144,6 +146,8 @@ export function loadConfig(env: Env = loadRuntimeEnv()): AppConfig {
       defaultType: optionalEnv(env, 'XUANZHI_RUNTIME_DEFAULT') === 'sidecar' ? 'sidecar' : 'legacy-openclaw',
       sidecarUrl: optionalEnv(env, 'XUANZHI_AGENT_SIDECAR_URL'),
       sidecarRequestTimeoutMs: normalizeTimeoutMs(optionalEnv(env, 'XUANZHI_SIDECAR_REQUEST_TIMEOUT')),
+      provisionOnRegister: booleanEnv(env, 'XUANZHI_AGENT_PROVISION_ON_REGISTER', false),
+      startProvisionedContainers: booleanEnv(env, 'XUANZHI_AGENT_START_ON_REGISTER', true),
     },
     openclaw: {
       wsUrl,

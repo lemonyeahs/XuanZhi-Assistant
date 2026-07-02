@@ -33,5 +33,8 @@ ENV MODEL_PROVIDER=vllm
 VOLUME ["/workspace"]
 EXPOSE 8787
 
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=12 \
+  CMD node -e "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
 ENTRYPOINT ["tini", "--"]
 CMD ["/app/start.sh"]
