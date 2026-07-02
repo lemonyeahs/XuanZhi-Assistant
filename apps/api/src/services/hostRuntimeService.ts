@@ -138,6 +138,16 @@ export function createHostRuntimeService(input: {
         }),
       );
     },
+
+    async listUnboundAgentContainers() {
+      const knownNames = new Set(
+        store.listAgents()
+          .map((agent) => agent.containerName)
+          .filter((name): name is string => Boolean(name)),
+      );
+      const containers = await hostRuntime.listManagedAgentContainers();
+      return containers.filter((container) => !knownNames.has(container.containerName));
+    },
   };
 }
 

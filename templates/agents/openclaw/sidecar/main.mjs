@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { dirname, resolve, sep } from 'node:path';
 
 const host = process.env.SIDECAR_HOST ?? '0.0.0.0';
@@ -9,7 +10,8 @@ const workspace = process.env.WORKSPACE ?? '/workspace';
 const gatewayUrl = `ws://${process.env.OPENCLAW_GATEWAY_HOST ?? '127.0.0.1'}:${process.env.OPENCLAW_GATEWAY_PORT ?? '18789'}`;
 const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-token';
 const sidecarProtocolVersion = 1;
-const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events'];
+const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize'];
+const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
 
 function sendJson(res, statusCode, body) {
   res.writeHead(statusCode, {
@@ -51,6 +53,21 @@ async function writeWorkspaceFile(name, content) {
   const target = workspacePath(name);
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, String(content ?? ''), 'utf8');
+}
+
+async function readWorkspaceFile(name) {
+  return readFile(workspacePath(name), 'utf8');
+}
+
+function profileHash(files) {
+  const hash = createHash('sha256');
+  for (const file of files) {
+    hash.update(String(file.name));
+    hash.update('\0');
+    hash.update(String(file.content ?? ''));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
 }
 
 function valueOrEmpty(value) {
@@ -165,6 +182,129 @@ async function writeWorkspaceFiles(files) {
   return written;
 }
 
+async function readWorkspaceFiles(names) {
+  const files = [];
+  for (const name of names) {
+    if (typeof name !== 'string') continue;
+    try {
+      const content = await readFile(workspacePath(name), 'utf8');
+      files.push({ name, content, available: Boolean(content) });
+    } catch (error) {
+      files.push({
+        name,
+        content: '',
+        available: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return files;
+}
+
+async function readInitState() {
+  try {
+    return JSON.parse(await readWorkspaceFile('.xuanzhi/init-state.json'));
+  } catch {
+    return null;
+  }
+}
+
+async function writeInitState(state) {
+  await writeWorkspaceFile('.xuanzhi/init-state.json', JSON.stringify(state, null, 2));
+}
+
+async function buildBootstrapContext() {
+  const state = await readInitState();
+  const files = await readWorkspaceFiles(profileFileNames);
+  const availableFiles = files.filter((file) => file.available && file.content.trim());
+  if (!state?.initialized || availableFiles.length === 0) {
+    return '';
+  }
+
+  const fileSections = availableFiles
+    .map((file) => `## ${file.name}\n${file.content.trim()}`)
+    .join('\n\n');
+
+  return [
+    'You are running inside XuanZhi Assistant. The following files are the initialized, persistent profile for this isolated agent workspace.',
+    'Use them as authoritative context for user identity, agent identity, response style, memory, and bootstrap state.',
+    'Do not ask the user to introduce themselves when this context already contains their profile. Do not claim initialization is incomplete.',
+    '',
+    fileSections,
+    '',
+    'Answer the next user message normally, using this initialized profile.',
+  ].join('\n');
+}
+
+async function withBootstrapContext(message) {
+  const context = await buildBootstrapContext();
+  if (!context) {
+    return message;
+  }
+  return `${context}\n\n--- USER MESSAGE ---\n${message}`;
+}
+
+function isInitializationOk(text) {
+  return /INITIALIZATION_OK|初始化完成|initialization\s+complete/i.test(String(text ?? ''));
+}
+
+async function initializeAgentRuntime(body) {
+  const files = [
+    ...profileFilesFromConfigure(body),
+    ...(Array.isArray(body.files) ? body.files : []),
+  ];
+  const uniqueFiles = new Map(files.map((file) => [file.name, file]));
+  const profileFiles = [...uniqueFiles.values()];
+  const written = await writeWorkspaceFiles(profileFiles);
+  const hash = profileHash(profileFiles);
+  const agentId = typeof body.agentId === 'string' && body.agentId.trim()
+    ? body.agentId.trim()
+    : process.env.OPENCLAW_AGENT_ID || 'main';
+  const sessionKey = `agent:${agentId}:bootstrap`;
+  const prompt = [
+    'You are performing XuanZhi Agent runtime initialization.',
+    '',
+    'Read the workspace profile files USER.md, AGENTS.md, IDENTITY.md, SOUL.md, MEMORY.md, and BOOTSTRAP.md.',
+    'They were generated from the user registration wizard and are authoritative.',
+    '',
+    'Persist this identity and preference context for later chat sessions.',
+    'Do not ask who the user is.',
+    'Reply with exactly: INITIALIZATION_OK',
+  ].join('\n');
+
+  let runtimeCheck = {
+    ok: true,
+    output: 'INITIALIZATION_SKIPPED',
+    exitCode: 0,
+  };
+
+  if (body.runOpenClaw === true) {
+    const result = await runOpenClawAgent(prompt, { agentId, sessionKey });
+    const output = extractOpenClawText(result.stdout) || result.stderr;
+    runtimeCheck = {
+      ok: result.code === 0,
+      output,
+      exitCode: result.code,
+      stderr: result.stderr.trim(),
+      markerFound: isInitializationOk(output),
+    };
+  }
+
+  const initialized = Boolean(runtimeCheck.ok);
+  const state = {
+    initialized,
+    agentId,
+    templateId: body.templateId,
+    profileHash: hash,
+    writtenFiles: written,
+    sessionKey,
+    initializedAt: initialized ? new Date().toISOString() : null,
+    runtimeCheck,
+  };
+  await writeInitState(state);
+  return state;
+}
+
 function resolveOpenClawRunOptions(options = {}) {
   const agentId = options.agentId || process.env.OPENCLAW_AGENT_ID || 'main';
   const sessionKey = options.sessionKey || process.env.OPENCLAW_SESSION_KEY || `agent:${agentId}:xuanzhi-sidecar`;
@@ -259,9 +399,7 @@ function normalizeChatBody(body) {
   const requestedAgentId = typeof body.agentId === 'string' && body.agentId.trim()
     ? body.agentId.trim()
     : undefined;
-  const agentId = requestedAgentId && !requestedAgentId.startsWith('agent_')
-    ? requestedAgentId
-    : undefined;
+  const agentId = requestedAgentId;
   const requestedSessionKey = typeof body.sessionKey === 'string' && body.sessionKey.trim()
     ? body.sessionKey.trim()
     : undefined;
@@ -642,6 +780,19 @@ async function handle(req, res) {
     return;
   }
 
+  if (req.method === 'POST' && url.pathname === '/agent/profile-files/read') {
+    const body = await readJson(req);
+    const names = Array.isArray(body.names) ? body.names : [];
+    const files = await readWorkspaceFiles(names);
+
+    sendJson(res, 200, {
+      ok: true,
+      workspace,
+      files,
+    });
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/agent/configure') {
     const body = await readJson(req);
     const files = [
@@ -659,6 +810,18 @@ async function handle(req, res) {
     return;
   }
 
+  if (req.method === 'POST' && url.pathname === '/agent/initialize') {
+    const body = await readJson(req);
+    const state = await initializeAgentRuntime(body);
+
+    sendJson(res, state.initialized ? 200 : 502, {
+      ok: state.initialized,
+      workspace,
+      ...state,
+    });
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/agent/chat') {
     const body = await readJson(req);
     const { message, agentId, sessionKey } = normalizeChatBody(body);
@@ -668,7 +831,8 @@ async function handle(req, res) {
       return;
     }
 
-    const result = await runOpenClawAgent(message, { agentId, sessionKey });
+    const bootstrappedMessage = await withBootstrapContext(message);
+    const result = await runOpenClawAgent(bootstrappedMessage, { agentId, sessionKey });
     sendJson(res, result.code === 0 ? 200 : 502, {
       ok: result.code === 0,
       runtimeType: 'openclaw',
@@ -698,7 +862,8 @@ async function handle(req, res) {
     });
 
     try {
-      await runGatewayChatStream(message, { agentId, sessionKey }, res);
+      const bootstrappedMessage = await withBootstrapContext(message);
+      await runGatewayChatStream(bootstrappedMessage, { agentId, sessionKey }, res);
       return;
     } catch (error) {
       sendStreamEvent(res, {
@@ -708,7 +873,8 @@ async function handle(req, res) {
       });
     }
 
-    const child = spawnOpenClawAgent(message, { agentId, sessionKey });
+    const bootstrappedMessage = await withBootstrapContext(message);
+    const child = spawnOpenClawAgent(bootstrappedMessage, { agentId, sessionKey });
     let stdout = '';
     let stderr = '';
     let lastText = '';

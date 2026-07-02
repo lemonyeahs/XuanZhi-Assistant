@@ -10,7 +10,7 @@ import { requireUserAuth } from '../http/taskGuards.js';
 import { SidecarClient } from '../runtime/sidecarClient.js';
 import { isAgentStatus } from '../schemas/protocolValidators.js';
 
-const PROFILE_FILE_NAMES = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md'] as const;
+const PROFILE_FILE_NAMES = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'] as const;
 
 function defaultAgentName(username: string) {
   return username === 'main' ? 'OpenClaw main' : `${username} 的 OpenClaw Agent`;
@@ -142,16 +142,18 @@ async function syncAgentProfileToGateway(agent: Agent, dependencies: AppDependen
 
 async function syncAgentProfileToSidecar(agent: Agent, dependencies: AppDependencies) {
   if (!agent.profile) {
-    return;
+    return undefined;
   }
-  const sidecarUrl = agent.sidecarUrl?.trim() || agent.sidecarInternalUrl?.trim();
+  const sidecarUrl = agent.sidecarUrl?.trim()
+    || agent.sidecarInternalUrl?.trim()
+    || dependencies.config.runtime.sidecarUrl?.trim();
   if (!sidecarUrl) {
-    return;
+    return undefined;
   }
 
   const client = new SidecarClient(sidecarUrl, dependencies.config.runtime.sidecarRequestTimeoutMs);
   const files = buildProfileFiles(agent);
-  await client.configure({
+  return client.initialize({
     agentId: agent.id,
     templateId: agent.templateId,
     profile: agent.profile,
@@ -165,16 +167,26 @@ async function syncAgentProfileToSidecar(agent: Agent, dependencies: AppDependen
     if (!/not found|404/i.test(error instanceof Error ? error.message : String(error))) {
       throw error;
     }
-    await client.writeProfileFiles(files);
+    return client.configure({
+      agentId: agent.id,
+      templateId: agent.templateId,
+      profile: agent.profile,
+      model: {
+        provider: dependencies.config.modelProvider.type,
+        baseUrl: dependencies.config.modelProvider.baseUrl,
+        name: dependencies.config.modelProvider.model,
+      },
+      files,
+    });
   });
 }
 
 async function syncAgentProfileToRuntime(agent: Agent, dependencies: AppDependencies) {
-  if (agent.sidecarUrl?.trim() || agent.sidecarInternalUrl?.trim()) {
-    await syncAgentProfileToSidecar(agent, dependencies);
-    return;
+  if (agent.sidecarUrl?.trim() || agent.sidecarInternalUrl?.trim() || dependencies.config.runtime.sidecarUrl?.trim()) {
+    return syncAgentProfileToSidecar(agent, dependencies);
   }
   await syncAgentProfileToGateway(agent, dependencies);
+  return undefined;
 }
 
 function assertAgentAccess(agent: Agent | undefined, userId: string, isAdmin: boolean) {
@@ -213,6 +225,31 @@ async function readProfileFiles(agent: Agent) {
       }
     }),
   );
+}
+
+async function readRuntimeProfileFiles(agent: Agent, dependencies: AppDependencies) {
+  const sidecarUrl = agent.sidecarUrl?.trim()
+    || agent.sidecarInternalUrl?.trim()
+    || dependencies.config.runtime.sidecarUrl?.trim();
+  if (sidecarUrl) {
+    const client = new SidecarClient(sidecarUrl, dependencies.config.runtime.sidecarRequestTimeoutMs);
+    return client
+      .readProfileFiles([...PROFILE_FILE_NAMES])
+      .then((result) => result.files.map((file) => ({
+        name: file.name,
+        content: file.content ?? '',
+        available: Boolean(file.available ?? file.content),
+        error: file.error,
+      })))
+      .catch((error) => PROFILE_FILE_NAMES.map((name) => ({
+        name,
+        content: '',
+        available: false,
+        error: error instanceof Error ? error.message : String(error),
+      })));
+  }
+
+  return readProfileFiles(agent);
 }
 
 export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDependencies) {
@@ -510,12 +547,14 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
         runtimeType: 'sidecar',
         templateId,
       }) ?? workingAgent;
+      const runtimeInitialization = await syncAgentProfileToRuntime(updated, dependencies);
       return {
         agent: updated,
         provisioning: {
           ok: true,
           status: 'shared-sidecar',
         },
+        runtimeInitialization,
       };
     }
 
@@ -524,13 +563,14 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
       const started = dependencies.config.runtime.startProvisionedContainers
         ? await dependencies.services.hostRuntime.startAgentContainer(prepared.id)
         : prepared;
-      await syncAgentProfileToRuntime(started, dependencies);
+      const runtimeInitialization = await syncAgentProfileToRuntime(started, dependencies);
       return {
         agent: started,
         provisioning: {
           ok: true,
           status: dependencies.config.runtime.startProvisionedContainers ? 'ready' : 'prepared',
         },
+        runtimeInitialization,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -576,16 +616,19 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
       return reply.status(404).send({ message: 'Agent not found' });
     }
 
-    const gatewayAgent = await ensureGatewayAgent(agent, dependencies).catch(() => agent);
-    const files = await readProfileFiles(gatewayAgent);
-    const identity = gatewayAgent.gatewayAgentId
+    const isSidecarRuntime = isSidecarAgent(agent, dependencies);
+    const runtimeAgent = isSidecarRuntime
+      ? agent
+      : await ensureGatewayAgent(agent, dependencies).catch(() => agent);
+    const files = await readRuntimeProfileFiles(runtimeAgent, dependencies);
+    const identity = !isSidecarRuntime && runtimeAgent.gatewayAgentId
       ? await getOpenClawClient()
-          .request('agent.identity.get', { agentId: gatewayAgent.gatewayAgentId })
+          .request('agent.identity.get', { agentId: runtimeAgent.gatewayAgentId })
           .catch(() => null)
       : null;
 
     return {
-      agent: gatewayAgent,
+      agent: runtimeAgent,
       identity,
       files,
       bootstrapFiles: PROFILE_FILE_NAMES,

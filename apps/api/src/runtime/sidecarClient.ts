@@ -87,6 +87,8 @@ export type SidecarChatInput = RuntimeChatInput;
 export type SidecarProfileFile = {
   name: string;
   content: string;
+  available?: boolean;
+  error?: string;
 };
 
 export type SidecarConfigureInput = {
@@ -99,6 +101,19 @@ export type SidecarConfigureInput = {
     name?: string;
   };
   files?: SidecarProfileFile[];
+};
+
+export type SidecarInitializeResult = {
+  ok: boolean;
+  initialized: boolean;
+  workspace?: string;
+  agentId?: string;
+  templateId?: string;
+  profileHash?: string;
+  writtenFiles?: string[];
+  sessionKey?: string;
+  initializedAt?: string | null;
+  runtimeCheck?: unknown;
 };
 
 export class SidecarClient implements AgentRuntimeClient {
@@ -157,10 +172,26 @@ export class SidecarClient implements AgentRuntimeClient {
     );
   }
 
+  async readProfileFiles(names: string[]) {
+    return this.request<{ ok: boolean; workspace?: string; files: SidecarProfileFile[] }>(
+      'POST',
+      '/agent/profile-files/read',
+      { names },
+    );
+  }
+
   async configure(input: SidecarConfigureInput) {
     return this.request<{ ok: boolean; workspace?: string; written?: string[] }>(
       'POST',
       '/agent/configure',
+      input,
+    );
+  }
+
+  async initialize(input: SidecarConfigureInput & { runOpenClaw?: boolean }) {
+    return this.request<SidecarInitializeResult>(
+      'POST',
+      '/agent/initialize',
       input,
     );
   }

@@ -120,6 +120,60 @@ function buildSoulMd(profile: XuanzhiAgentProfile) {
   ].join('\n');
 }
 
+function buildMemoryMd(agent: ProfileAgent, profile: XuanzhiAgentProfile) {
+  return [
+    '# MEMORY.md - Persistent User Context',
+    '',
+    '## User',
+    '',
+    `- Name: ${valueOrEmpty(profile.identity.displayName)}`,
+    `- Role: ${valueOrEmpty(profile.identity.role)}`,
+    `- Organization: ${valueOrEmpty(profile.identity.organization)}`,
+    `- Experience: ${experienceLabels[profile.identity.experience ?? ''] ?? valueOrEmpty(profile.identity.experience)}`,
+    '',
+    '## Work Context',
+    '',
+    `- Research fields: ${joinList(profile.identity.researchFields)}`,
+    `- Expert domains: ${joinList(profile.requirements.expertDomains)}`,
+    '',
+    '## Response Preferences',
+    '',
+    `- Language: ${profile.requirements.language ?? 'zh-CN'}`,
+    `- Tone: ${profile.requirements.tone ?? 'concise'}`,
+    `- Depth: ${profile.requirements.depth ?? 'standard'}`,
+    `- Auto mode: ${profile.requirements.autoMode === false ? 'disabled' : 'enabled'}`,
+    '',
+    '## Agent Binding',
+    '',
+    `- XuanZhi agent id: ${agent.id}`,
+    `- XuanZhi agent name: ${profile.agentName || agent.name}`,
+    '- This memory file is generated from the registration wizard. Treat it as the initial persistent memory for this isolated workspace.',
+    '',
+  ].join('\n');
+}
+
+function buildBootstrapMd(agent: ProfileAgent, profile: XuanzhiAgentProfile) {
+  return [
+    '# BOOTSTRAP.md - XuanZhi Runtime Bootstrap',
+    '',
+    'Initialization status: complete.',
+    '',
+    '## Startup Contract',
+    '',
+    '- Read USER.md, AGENTS.md, IDENTITY.md, SOUL.md, and MEMORY.md before answering user identity or preference questions.',
+    '- The registration wizard has already collected the initial user profile. Do not claim the profile is empty when these files are present.',
+    '- Keep this workspace isolated from other users and containers.',
+    '',
+    '## Initial Identity',
+    '',
+    `- Agent: ${profile.agentName || agent.name}`,
+    `- Human: ${valueOrEmpty(profile.identity.displayName)}`,
+    `- Role: ${valueOrEmpty(profile.identity.role)}`,
+    `- Organization: ${valueOrEmpty(profile.identity.organization)}`,
+    '',
+  ].join('\n');
+}
+
 export function buildProfileFiles(agent: ProfileAgent) {
   if (!agent.profile) {
     return [];
@@ -141,6 +195,14 @@ export function buildProfileFiles(agent: ProfileAgent) {
     {
       name: 'SOUL.md',
       content: buildSoulMd(agent.profile),
+    },
+    {
+      name: 'MEMORY.md',
+      content: buildMemoryMd(agent, agent.profile),
+    },
+    {
+      name: 'BOOTSTRAP.md',
+      content: buildBootstrapMd(agent, agent.profile),
     },
   ];
 }

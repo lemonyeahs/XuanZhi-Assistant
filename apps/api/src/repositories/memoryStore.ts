@@ -100,10 +100,16 @@ export const testUsers: User[] = [
   },
 ];
 
+function initialUsers() {
+  return process.env.VITEST === 'true' || process.env.NODE_ENV === 'test'
+    ? testUsers
+    : testUsers.filter((user) => user.role === 'admin');
+}
+
 export class MemoryStore {
-  readonly users = new Map<string, User>(testUsers.map((user) => [user.id, user]));
+  readonly users = new Map<string, User>(initialUsers().map((user) => [user.id, user]));
   readonly passwordHashes = new Map<string, string>(
-    testUsers.map((user) => [user.id, DEV_PASSWORD_HASH]),
+    initialUsers().map((user) => [user.id, DEV_PASSWORD_HASH]),
   );
   readonly sessions = new Map<string, AuthSession>();
   readonly tasks = new Map<string, Task>();
@@ -174,6 +180,35 @@ export class MemoryStore {
     return [...this.users.values()];
   }
 
+  deleteUser(userId: string) {
+    const user = this.users.get(userId);
+    if (!user) {
+      return undefined;
+    }
+    this.users.delete(userId);
+    this.passwordHashes.delete(userId);
+    [...this.sessions.entries()].forEach(([token, session]) => {
+      if (session.userId === userId) this.sessions.delete(token);
+    });
+    [...this.agents.values()].forEach((agent) => {
+      if (agent.userId === userId) this.agents.delete(agent.id);
+    });
+    [...this.tasks.values()].forEach((task) => {
+      if (task.userId === userId) {
+        this.tasks.delete(task.id);
+        this.messages.delete(task.id);
+        this.events.delete(task.id);
+        this.artifacts.delete(task.id);
+      }
+    });
+    [...this.approvals.values()].forEach((approval) => {
+      if (approval.userId === userId) this.approvals.delete(approval.id);
+    });
+    this.persistAccounts();
+    this.persistAgents();
+    return user;
+  }
+
   createUser(input: { username: string; name?: string; password: string; role?: UserRole }) {
     const id = `user_${randomUUID()}`;
     const username = input.username.trim();
@@ -187,6 +222,16 @@ export class MemoryStore {
     };
     this.users.set(id, user);
     this.passwordHashes.set(id, hashSync(input.password, BCRYPT_ROUNDS));
+    this.persistAccounts();
+    return user;
+  }
+
+  updateUserPassword(userId: string, password: string) {
+    const user = this.users.get(userId);
+    if (!user) {
+      return undefined;
+    }
+    this.passwordHashes.set(userId, hashSync(password, BCRYPT_ROUNDS));
     this.persistAccounts();
     return user;
   }

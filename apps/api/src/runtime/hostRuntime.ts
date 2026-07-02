@@ -44,6 +44,7 @@ export interface HostRuntime {
   startAgentContainer(containerName: string): Promise<void>;
   stopAgentContainer(containerName: string): Promise<void>;
   inspectAgentContainer(containerName: string): Promise<ContainerStatus>;
+  listManagedAgentContainers(): Promise<ContainerStatus[]>;
 }
 
 export function safeAgentContainerName(agentId: string) {

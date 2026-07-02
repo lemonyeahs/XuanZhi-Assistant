@@ -395,7 +395,7 @@ export function formatAgentStep(step: AgentStep): string {
   if (haystack.includes('search') || haystack.includes('rg') || haystack.includes('grep')) {
     return '已完成搜索';
   }
-  if (haystack.includes('edit') || haystack.includes('patch')) return '已修改文件';
+  if (haystack.includes('edit') || haystack.includes('patch')) return 'Agent 执行了文件修改步骤';
   if (haystack.includes('install') || haystack.includes('pnpm') || haystack.includes('npm')) return '已安装依赖';
   if (haystack.includes('test') || haystack.includes('vitest')) return '已运行测试';
   if (haystack.includes('think') || haystack.includes('reasoning') || haystack.includes('思考')) return '已完成分析';

@@ -495,6 +495,62 @@ async function sendUserMessage(
   return response.json<Message>();
 }
 
+function mockSidecarProfileStore() {
+  const files = new Map<string, string>();
+  const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+  globalThis.fetch = vi.fn(async (input, init) => {
+    const url = String(input);
+    const path = new URL(url).pathname;
+    if (url.endsWith('/health')) {
+      return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+    }
+    if (url.endsWith('/agent/status')) {
+      return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+    }
+    if (url.endsWith('/agent/initialize') || url.endsWith('/agent/configure') || url.endsWith('/agent/profile-files')) {
+      const body = init?.body ? JSON.parse(String(init.body)) as { files?: Array<{ name: string; content: string }> } : {};
+      requests.push({ path, body: body as unknown as Record<string, unknown> });
+      for (const file of body.files ?? []) {
+        files.set(file.name, file.content);
+      }
+      if (url.endsWith('/agent/initialize')) {
+        files.set('.xuanzhi/init-state.json', JSON.stringify({
+          initialized: true,
+          agentId: (body as { agentId?: string }).agentId,
+          profileHash: 'test-profile-hash',
+          writtenFiles: [...files.keys()],
+          sessionKey: `agent:${(body as { agentId?: string }).agentId}:bootstrap`,
+          initializedAt: '2026-07-02T00:00:00.000Z',
+        }));
+        return new Response(JSON.stringify({
+          ok: true,
+          initialized: true,
+          workspace: '/workspace',
+          profileHash: 'test-profile-hash',
+          writtenFiles: [...files.keys()],
+          sessionKey: `agent:${(body as { agentId?: string }).agentId}:bootstrap`,
+          initializedAt: '2026-07-02T00:00:00.000Z',
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, workspace: '/workspace', written: [...files.keys()] }), { status: 200 });
+    }
+    if (url.endsWith('/agent/profile-files/read')) {
+      const body = init?.body ? JSON.parse(String(init.body)) as { names?: string[] } : {};
+      return new Response(JSON.stringify({
+        ok: true,
+        workspace: '/workspace',
+        files: (body.names ?? []).map((name) => ({
+          name,
+          content: files.get(name) ?? '',
+          available: files.has(name),
+        })),
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+  return { files, requests };
+}
+
 const testProfile: XuanzhiAgentProfile = {
   version: 1,
   agentName: '张三的玄知助理',
@@ -811,13 +867,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
 
   it('initializes an existing registered agent after template selection', async () => {
     const fakeHostRuntime = new FakeHostRuntime();
-    globalThis.fetch = vi.fn(async (input) => {
-      const url = String(input);
-      if (url.endsWith('/health')) {
-        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    }) as typeof fetch;
+    const sidecar = mockSidecarProfileStore();
 
     const provisionApp = buildApp(testAppConfig({
       runtime: {
@@ -881,6 +931,10 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
         provisioning: { ok: boolean; status: string };
       }>();
       expect(body.provisioning).toEqual({ ok: true, status: 'ready' });
+      expect(body.runtimeInitialization).toMatchObject({
+        initialized: true,
+        profileHash: 'test-profile-hash',
+      });
       expect(body.agent).toMatchObject({
         status: 'idle',
         templateId: 'openclaw-standard',
@@ -888,8 +942,84 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
       });
       expect(fakeHostRuntime.created).toHaveLength(1);
       expect(fakeHostRuntime.started).toEqual([body.agent?.containerName]);
+      expect(sidecar.requests.map((request) => request.path)).toContain('/agent/initialize');
+      expect(sidecar.files.get('USER.md')).toContain('Template Picker User');
+      expect(sidecar.files.get('USER.md')).toContain('密码学研究员');
+      expect(sidecar.files.get('MEMORY.md')).toContain('Template Picker Agent');
+      expect(sidecar.files.get('BOOTSTRAP.md')).toContain('Initialization status: complete.');
+      expect(sidecar.files.get('.xuanzhi/init-state.json')).toContain('"initialized":true');
     } finally {
       await provisionApp.close();
+    }
+  });
+
+  it('syncs registration wizard profile into the shared sidecar when containers are disabled', async () => {
+    const sidecar = mockSidecarProfileStore();
+    const sharedSidecarApp = buildApp(testAppConfig({
+      features: {
+        pwa: false,
+        desktopShell: false,
+        runtimeContainers: false,
+      },
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://sidecar.local',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: true,
+      },
+    }));
+    await sharedSidecarApp.ready();
+
+    try {
+      const registered = await sharedSidecarApp.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: {
+          username: 'shared-sidecar-user',
+          name: 'Shared Sidecar User',
+          password: 'dev-password',
+        },
+      });
+      const loginBody = registered.json<LoginResponse>();
+
+      const response = await sharedSidecarApp.inject({
+        method: 'POST',
+        url: `/api/agents/${loginBody.agent?.id}/initialize`,
+        headers: { authorization: `Bearer ${loginBody.token}` },
+        payload: {
+          templateId: 'openclaw-standard',
+          profile: testProfile,
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      const initializeBody = response.json<{
+        provisioning: { status: string };
+        runtimeInitialization?: { initialized: boolean; profileHash?: string };
+      }>();
+      expect(initializeBody.provisioning.status).toBe('shared-sidecar');
+      expect(initializeBody.runtimeInitialization).toMatchObject({ initialized: true });
+      expect(sidecar.requests.map((request) => request.path)).toContain('/agent/initialize');
+      expect(sidecar.files.get('USER.md')).toContain(testProfile.identity.displayName);
+      expect(sidecar.files.get('AGENTS.md')).toContain(testProfile.requirements.depth);
+      expect(sidecar.files.get('MEMORY.md')).toContain(testProfile.agentName);
+      expect(sidecar.files.get('BOOTSTRAP.md')).toContain('Initialization status: complete.');
+
+      const profileResponse = await sharedSidecarApp.inject({
+        method: 'GET',
+        url: `/api/agents/${loginBody.agent?.id}/openclaw-profile`,
+        headers: { authorization: `Bearer ${loginBody.token}` },
+      });
+      const body = profileResponse.json<{
+        files: Array<{ name: string; available: boolean; content: string }>;
+        bootstrapFiles: string[];
+      }>();
+      expect(body.bootstrapFiles).toEqual(['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md']);
+      expect(body.files.every((file) => file.available)).toBe(true);
+      expect(body.files.find((file) => file.name === 'USER.md')?.content).toContain(testProfile.identity.displayName);
+    } finally {
+      await sharedSidecarApp.close();
     }
   });
 
@@ -1012,7 +1142,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     );
     const fileSetCalls = gateway.calls.filter((call) => call.method === 'agents.files.set');
     expect(fileSetCalls.map((call) => (call.params as { name: string }).name)).toEqual(
-      expect.arrayContaining(['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md']),
+      expect.arrayContaining(['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md']),
     );
     expect(JSON.stringify(fileSetCalls.map((call) => call.params))).toContain('张三');
     expect(JSON.stringify(fileSetCalls.map((call) => call.params))).toContain('密评工程师');
@@ -1061,11 +1191,13 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
       bootstrapFiles: string[];
     }>();
 
-    expect(body.bootstrapFiles).toEqual(['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md']);
+    expect(body.bootstrapFiles).toEqual(['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md']);
     expect(body.files.map((file) => file.name)).toEqual(body.bootstrapFiles);
     expect(body.files.every((file) => file.available)).toBe(true);
     expect(body.files.find((file) => file.name === 'IDENTITY.md')?.content).toContain(testProfile.agentName);
     expect(body.files.find((file) => file.name === 'SOUL.md')?.content).toContain('Default language');
+    expect(body.files.find((file) => file.name === 'MEMORY.md')?.content).toContain(testProfile.agentName);
+    expect(body.files.find((file) => file.name === 'BOOTSTRAP.md')?.content).toContain('Initialization status: complete.');
   });
 
   it('continues chat when profile file sync fails', async () => {

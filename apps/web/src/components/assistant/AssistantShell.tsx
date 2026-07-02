@@ -88,7 +88,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
     window.localStorage.getItem(setupFlagKey) === '1'
   ));
   const [taskAgentMap, setTaskAgentMap] = useState<Record<string, string>>({});
-  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('home');
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() => (currentUser.role === 'admin' ? 'team' : 'home'));
   const [inputValue, setInputValue] = useState('');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [messagesByTask, setMessagesByTask] = useState<Record<string, Message[]>>({});
@@ -495,6 +495,14 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
 
   const handleWorkspaceChange = useCallback(
     (workspace: WorkspaceKey) => {
+      if (currentUser.role === 'admin' && workspace !== 'team') {
+        closeStream();
+        setActiveTaskId(undefined);
+        setInputValue('');
+        setWorkspaceView('team');
+        return;
+      }
+
       if (workspace === 'file') {
         showFileSpace();
         return;

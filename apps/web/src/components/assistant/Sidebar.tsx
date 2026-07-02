@@ -56,13 +56,13 @@ function formatConversationTime(value: string) {
     : date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
 }
 
-const baseNavRailItems: Array<{ key: WorkspaceKey; label: string; icon: ReactNode }> = [
+const userNavRailItems: Array<{ key: WorkspaceKey; label: string; icon: ReactNode }> = [
   { key: 'chat', label: '对话', icon: <Icon name="message" /> },
   { key: 'file', label: '文件', icon: <Icon name="file-text" /> },
 ];
 
 const adminNavRailItems: Array<{ key: WorkspaceKey; label: string; icon: ReactNode }> = [
-  { key: 'team', label: '团队', icon: <Icon name="database" /> },
+  { key: 'team', label: '管理', icon: <Icon name="database" /> },
 ];
 
 const fileCategories: Array<{ key: FileAssetCategory | 'all'; label: string; icon: ReactNode }> = [
@@ -244,9 +244,7 @@ export function Sidebar({
 }: SidebarProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const hasActiveTask = agentItems.some((agent) => agent.isRunning);
-  const navRailItems = currentUser.role === 'admin'
-    ? [...baseNavRailItems, ...adminNavRailItems]
-    : baseNavRailItems;
+  const navRailItems = currentUser.role === 'admin' ? adminNavRailItems : userNavRailItems;
 
   const sortedTasks = [...tasks].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const conversationItems = sortedTasks.map((task) => {
@@ -349,11 +347,17 @@ export function Sidebar({
             onCategoryChange={onFileCategoryChange}
           />
         ) : activeWorkspace === 'team' ? (
-          <div className="file-sidebar-panel">
+          <div className="admin-sidebar-panel">
             <Text className="file-sidebar-title" strong>
-              团队管理
+              管理控制台
             </Text>
-            <Text type="secondary">查看用户、Agent 和 workspace 绑定关系。</Text>
+            <Text type="secondary">用户、Agent、Docker 容器和运行配置。</Text>
+            <div className="admin-sidebar-links">
+              <span>概览</span>
+              <span>Agent 容器</span>
+              <span>平台用户</span>
+              <span>运行配置</span>
+            </div>
           </div>
         ) : (
           <>

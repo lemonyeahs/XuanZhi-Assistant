@@ -367,6 +367,36 @@ export class LocalDockerHostRuntime implements HostRuntime {
       })),
     };
   }
+
+  async listManagedAgentContainers(): Promise<ContainerStatus[]> {
+    if (hasDockerSocket()) {
+      type ContainerListItem = {
+        Names?: string[];
+      };
+      const filters = encodeURIComponent(JSON.stringify({ name: ['xuanzhi-agent-'] }));
+      const containers = await dockerSocketRequest<ContainerListItem[]>('GET', `/containers/json?all=true&filters=${filters}`);
+      return Promise.all(
+        containers
+          .map((container) => container.Names?.[0]?.replace(/^\//, ''))
+          .filter((name): name is string => Boolean(name))
+          .map((name) => this.inspectAgentContainer(name)),
+      );
+    }
+
+    const result = await docker([
+      'ps',
+      '-a',
+      '--filter',
+      'name=xuanzhi-agent-',
+      '--format',
+      '{{.Names}}',
+    ]);
+    const names = result.stdout
+      .split(/\r?\n/)
+      .map((name) => name.trim())
+      .filter(Boolean);
+    return Promise.all(names.map((name) => this.inspectAgentContainer(name)));
+  }
 }
 
 function assertManagedContainer(containerName: string) {
