@@ -10,6 +10,54 @@ type AdminContainerStatus = ContainerStatus & {
   error?: string;
 };
 
+function buildAdminModelStatus(
+  agent: { model?: string; modelConfig?: { provider: string; baseUrl: string; model: string; updatedAt: string } | null },
+  container: ContainerStatus,
+  sidecar: { ok: boolean; status?: { modelProvider?: string; model?: string | null } } | null,
+  dependencies: AppDependencies,
+) {
+  if (sidecar?.ok && sidecar.status?.model) {
+    return {
+      provider: sidecar.status.modelProvider || agent.modelConfig?.provider || dependencies.config.modelProvider.type,
+      baseUrl: agent.modelConfig?.baseUrl || dependencies.config.modelProvider.baseUrl,
+      name: sidecar.status.model,
+      source: 'runtime' as const,
+      label: `运行中：${sidecar.status.model}`,
+      detail: 'Sidecar 当前上报的模型',
+    };
+  }
+  if (agent.modelConfig?.model) {
+    return {
+      provider: agent.modelConfig.provider,
+      baseUrl: agent.modelConfig.baseUrl,
+      name: agent.modelConfig.model,
+      source: 'agent' as const,
+      label: container.running ? `已配置：${agent.modelConfig.model}` : `容器已停止，最近配置：${agent.modelConfig.model}`,
+      detail: `Agent 配置，更新时间 ${agent.modelConfig.updatedAt}`,
+    };
+  }
+  if (!container.exists) {
+    return {
+      provider: dependencies.config.modelProvider.type,
+      baseUrl: dependencies.config.modelProvider.baseUrl,
+      name: dependencies.config.modelProvider.model,
+      source: 'platform-default' as const,
+      label: `未创建容器，平台默认：${dependencies.config.modelProvider.model}`,
+      detail: '尚未写入 Agent 容器配置',
+    };
+  }
+  return {
+    provider: dependencies.config.modelProvider.type,
+    baseUrl: dependencies.config.modelProvider.baseUrl,
+    name: dependencies.config.modelProvider.model,
+    source: 'platform-default' as const,
+    label: container.running
+      ? `平台默认：${dependencies.config.modelProvider.model}`
+      : `容器已停止，平台默认：${dependencies.config.modelProvider.model}`,
+    detail: 'Agent 尚未单独保存模型配置',
+  };
+}
+
 async function buildRuntimeRows(dependencies: AppDependencies) {
   const users = dependencies.store.listUsers();
   const snapshots = await dependencies.services.hostRuntime.listAgentContainerSnapshots();
@@ -29,17 +77,16 @@ async function buildRuntimeRows(dependencies: AppDependencies) {
         : null;
 
       const normalizedContainer: AdminContainerStatus = container;
+      const effectiveAgent = normalizedContainer.running && (normalizedContainer.health === 'healthy' || sidecar?.ok)
+        ? { ...agent, status: agent.status === 'running' ? agent.status : 'idle' as const }
+        : agent;
 
       return {
         user,
-        agent,
+        agent: effectiveAgent,
         container: normalizedContainer,
         sidecar,
-        model: {
-          provider: dependencies.config.modelProvider.type,
-          baseUrl: dependencies.config.modelProvider.baseUrl,
-          name: dependencies.config.modelProvider.model,
-        },
+        model: buildAdminModelStatus(agent, normalizedContainer, sidecar, dependencies),
       };
     }),
   );
@@ -245,6 +292,33 @@ export function registerAdminRoutes(app: FastifyInstance, dependencies: AppDepen
       return await dependencies.services.hostRuntime.stopAgentContainer(agentId);
     } catch (error) {
       return reply.status(502).send({ message: error instanceof Error ? error.message : '停止容器失败' });
+    }
+  });
+
+  app.delete('/api/admin/runtime/unbound-containers/:containerName', async (request, reply) => {
+    const auth = requireAdmin(request, reply, dependencies);
+    if (!auth) return;
+    const { containerName } = request.params as { containerName: string };
+    try {
+      await dependencies.services.hostRuntime.removeUnboundAgentContainer(containerName);
+      return reply.status(204).send();
+    } catch (error) {
+      return reply.status(409).send({ message: error instanceof Error ? error.message : 'Failed to remove unbound container' });
+    }
+  });
+
+  app.post('/api/admin/runtime/unbound-containers/:containerName/bind', async (request, reply) => {
+    const auth = requireAdmin(request, reply, dependencies);
+    if (!auth) return;
+    const { containerName } = request.params as { containerName: string };
+    const body = request.body as { agentId?: string };
+    if (!body.agentId?.trim()) {
+      return reply.status(400).send({ message: 'Agent ID is required' });
+    }
+    try {
+      return await dependencies.services.hostRuntime.bindUnboundAgentContainer(containerName, body.agentId);
+    } catch (error) {
+      return reply.status(409).send({ message: error instanceof Error ? error.message : 'Failed to bind unbound container' });
     }
   });
 }

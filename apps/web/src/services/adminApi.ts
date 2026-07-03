@@ -35,6 +35,9 @@ export type AdminRuntimeAgent = {
     provider: string;
     baseUrl?: string;
     name?: string;
+    source?: 'runtime' | 'agent' | 'platform-default';
+    label?: string;
+    detail?: string;
   };
 };
 
@@ -117,6 +120,19 @@ export function startAgentContainer(agentId: string) {
 export function stopAgentContainer(agentId: string) {
   return authFetch<Agent>(`/api/admin/agents/${agentId}/container/stop`, {
     method: 'POST',
+  });
+}
+
+export function removeUnboundContainer(containerName: string) {
+  return authFetch<void>(`/api/admin/runtime/unbound-containers/${encodeURIComponent(containerName)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function bindUnboundContainer(containerName: string, agentId: string) {
+  return authFetch<Agent>(`/api/admin/runtime/unbound-containers/${encodeURIComponent(containerName)}/bind`, {
+    method: 'POST',
+    body: JSON.stringify({ agentId }),
   });
 }
 

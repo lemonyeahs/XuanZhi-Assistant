@@ -403,7 +403,18 @@ export function formatAgentStep(step: AgentStep): string {
   return '已完成一个系统步骤';
 }
 
-export function normalizeToolCallStep(toolCall: MessageToolCall): AgentStep {
+function normalizeToolCallStatus(
+  toolCall: MessageToolCall,
+  messageStatus?: Message['status'],
+): AgentStepStatus {
+  if (toolCall.status === 'error' || toolCall.isError) return 'error';
+  if (toolCall.status === 'done') return 'success';
+  if (messageStatus === 'completed') return 'success';
+  if (messageStatus === 'failed') return 'error';
+  return 'running';
+}
+
+export function normalizeToolCallStep(toolCall: MessageToolCall, messageStatus?: Message['status']): AgentStep {
   const argumentSummary = summarizeToolArguments(toolCall);
   const rawName = argumentSummary ? `${toolCall.name}: ${argumentSummary}` : toolCall.name;
   const command = toolCall.name === 'exec' ? argumentSummary : extractCommandFromRawName(rawName);
@@ -413,11 +424,7 @@ export function normalizeToolCallStep(toolCall: MessageToolCall): AgentStep {
     type,
     rawName,
     command,
-    status: toolCall.status === 'error' || toolCall.isError
-      ? 'error'
-      : toolCall.status === 'running'
-        ? 'running'
-        : 'success',
+    status: normalizeToolCallStatus(toolCall, messageStatus),
     arguments: toolCall.arguments,
     result: toolCall.result,
     isError: toolCall.isError,
@@ -448,7 +455,7 @@ export function normalizeAgentStep(step: MessagePlanStep): AgentStep {
 }
 
 export function normalizeAgentMessage(rawMessage: Message): NormalizedAgentMessage {
-  const toolSteps = rawMessage.toolCalls?.map(normalizeToolCallStep) ?? [];
+  const toolSteps = rawMessage.toolCalls?.map((toolCall) => normalizeToolCallStep(toolCall, rawMessage.status)) ?? [];
   const planSteps = rawMessage.planSteps?.map(normalizeAgentStep) ?? [];
   const steps = toolSteps.length > 0 ? toolSteps : planSteps;
   const sanitizedContent = stripRawToolPayloads(rawMessage.content);

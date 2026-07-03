@@ -27,7 +27,8 @@ import { toast } from '../ui';
 import { Icon } from '../ui/icons';
 import { AgentCreatePage } from './AgentCreatePage';
 import { Sidebar } from './Sidebar';
-import type { SidebarAgentItem, WorkspaceKey } from './Sidebar';
+import type { AdminSectionKey, SidebarAgentItem, WorkspaceKey } from './Sidebar';
+import { SkillWorkspacePage } from './SkillWorkspacePage';
 import { TeamAdminPage } from './TeamAdminPage';
 import { WorkspaceHeader } from './WorkspaceHeader';
 
@@ -47,7 +48,7 @@ const DEFAULT_AGENT_ID = 'agent-default';
 const setupFlagPrefix = 'xuanzhi.agentSetup.pending.';
 const activeTaskStatuses = new Set<Task['status']>(['created', 'planning', 'running', 'waiting_approval']);
 
-type WorkspaceView = 'home' | 'chat' | 'agent-picker' | 'file' | 'team';
+type WorkspaceView = 'home' | 'chat' | 'agent-picker' | 'file' | 'skills' | 'team';
 
 function isTaskStatusActive(status: Task['status']) {
   return activeTaskStatuses.has(status);
@@ -89,6 +90,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
   ));
   const [taskAgentMap, setTaskAgentMap] = useState<Record<string, string>>({});
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() => (currentUser.role === 'admin' ? 'team' : 'home'));
+  const [adminSection, setAdminSection] = useState<AdminSectionKey>('containers');
   const [inputValue, setInputValue] = useState('');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [messagesByTask, setMessagesByTask] = useState<Record<string, Message[]>>({});
@@ -108,6 +110,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
   const streamCleanupRef = useRef<(() => void) | undefined>(undefined);
   const streamGenerationRef = useRef(0);
   const conversationCreationInFlightRef = useRef(false);
+  const initialMainTaskOpenedRef = useRef(false);
   const agentsRef = useRef<Agent[]>(agents);
 
   useEffect(() => {
@@ -277,6 +280,33 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
     [applyStreamEvent, closeStream, loadTaskSnapshot, token],
   );
 
+  const openInitialMainTask = useCallback(
+    async (agentId: string, nextTasks: Task[]) => {
+      if (initialMainTaskOpenedRef.current) {
+        return;
+      }
+      initialMainTaskOpenedRef.current = true;
+      const existingMainTask = nextTasks.find((task) => (
+        getTaskAgentId(task, {}, agentId) === agentId
+        && isMainTask(task)
+      ));
+      if (existingMainTask) {
+        await openTask(existingMainTask.id);
+        return;
+      }
+
+      const task = await agentApi.openMainTask(agentId);
+      setTasks((current) => upsertById(current, task));
+      setTaskAgentMap((current) => ({
+        ...current,
+        [task.id]: task.agentId ?? current[task.id] ?? agentId,
+      }));
+      await openTask(task.id);
+      await refreshTasks(agentId);
+    },
+    [openTask, refreshTasks],
+  );
+
   const loadInitialData = useCallback(async () => {
     setWorkspaceInitializing(agentsRef.current.length === 0);
     setWorkspaceLoadError(undefined);
@@ -292,6 +322,9 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
         setActiveAgentId((current) => (current === DEFAULT_AGENT_ID ? fallbackAgentId : current));
       }
       applyTaskList(nextTasks, fallbackAgentId);
+      if (currentUser.role !== 'admin' && !pendingInitialSetup && fallbackAgentId) {
+        await openInitialMainTask(fallbackAgentId, nextTasks);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : '加载任务列表失败';
       setWorkspaceLoadError(message);
@@ -299,7 +332,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
     } finally {
       setWorkspaceInitializing(false);
     }
-  }, [applyTaskList, initialAgent]);
+  }, [applyTaskList, currentUser.role, initialAgent, openInitialMainTask, pendingInitialSetup]);
 
   useEffect(() => {
     void loadInitialData();
@@ -508,6 +541,14 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
         return;
       }
 
+      if (workspace === 'skills') {
+        closeStream();
+        setActiveTaskId(undefined);
+        setInputValue('');
+        setWorkspaceView('skills');
+        return;
+      }
+
       if (workspace === 'team' && currentUser.role === 'admin') {
         closeStream();
         setActiveTaskId(undefined);
@@ -516,7 +557,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
         return;
       }
 
-      if (workspaceView === 'file' || workspaceView === 'team') {
+      if (workspaceView === 'file' || workspaceView === 'skills' || workspaceView === 'team') {
         setWorkspaceView('home');
       }
     },
@@ -671,14 +712,17 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
   );
   const isAgentPicker = workspaceView === 'agent-picker' || needsAgentSetup;
   const isFileSpace = workspaceView === 'file';
+  const isSkillSpace = workspaceView === 'skills';
   const isTeamSpace = workspaceView === 'team';
-  const activeWorkspace: WorkspaceKey = isTeamSpace ? 'team' : isFileSpace ? 'file' : 'chat';
-  const hasNoAgentAfterLoad = !workspaceInitializing && agents.length === 0;
+  const activeWorkspace: WorkspaceKey = isTeamSpace ? 'team' : isSkillSpace ? 'skills' : isFileSpace ? 'file' : 'chat';
+  const isAdminUser = currentUser.role === 'admin';
+  const hasNoAgentAfterLoad = !isAdminUser && !workspaceInitializing && agents.length === 0;
 
   return (
-    <main className={`assistant-shell ${sidebarCollapsed ? 'is-sidebar-collapsed' : ''}`}>
+    <main className={`assistant-shell ${sidebarCollapsed ? 'is-sidebar-collapsed' : ''} ${isAdminUser ? 'is-admin-shell' : ''}`}>
       <Sidebar
         activeKey={activeTaskId}
+        activeAdminSection={adminSection}
         activeAgentId={activeAgentId}
         activeWorkspace={activeWorkspace}
         agentItems={agentItems}
@@ -690,6 +734,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
         tasks={activeAgentTasks.filter((task) => !isMainTask(task))}
         canCreateConversation={Boolean(activeAgentId && activeAgentId !== DEFAULT_AGENT_ID)}
         onActiveChange={(taskId) => void openTask(taskId)}
+        onAdminSectionChange={setAdminSection}
         onAgentSelect={(agentId) => void openAgentMainTask(agentId)}
         onCreateConversation={createConversation}
         onCreateAgent={showAgentCreatePage}
@@ -699,8 +744,8 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
         onLogout={handleLogout}
       />
 
-      <section className={`assistant-main ${isFileSpace ? 'is-file-space' : isTeamSpace ? 'is-team-space' : isChatting ? 'is-chatting' : 'is-home'}`}>
-        {isFileSpace || isTeamSpace ? null : (
+      <section className={`assistant-main ${isFileSpace ? 'is-file-space' : isSkillSpace ? 'is-skill-space' : isTeamSpace ? 'is-team-space' : isChatting ? 'is-chatting' : 'is-home'}`}>
+        {isFileSpace || isSkillSpace || isTeamSpace ? null : (
           <WorkspaceHeader
             sidebarCollapsed={sidebarCollapsed}
             task={activeTask}
@@ -708,8 +753,8 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
           />
         )}
 
-        <div className={`workspace-body ${isFileSpace ? 'is-file' : isTeamSpace ? 'is-team' : isChatting ? 'is-task' : ''}`}>
-          {workspaceInitializing && agents.length === 0 ? (
+        <div className={`workspace-body ${isFileSpace ? 'is-file' : isSkillSpace ? 'is-skills' : isTeamSpace ? 'is-team' : isChatting ? 'is-task' : ''}`}>
+          {!isAdminUser && workspaceInitializing && agents.length === 0 ? (
             <section className="workspace-runtime-state" aria-live="polite">
               <span className="workspace-runtime-state-icon">
                 <Icon name="loader" />
@@ -749,8 +794,10 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
               onRefresh={() => void loadFiles()}
               onUseFileAsContext={useFileAsContext}
             />
+          ) : isSkillSpace ? (
+            <SkillWorkspacePage activeAgentId={activeAgentId} />
           ) : isTeamSpace ? (
-            <TeamAdminPage currentUser={currentUser} />
+            <TeamAdminPage activeSection={adminSection} currentUser={currentUser} />
           ) : isAgentPicker ? (
             <AgentCreatePage
                 currentUserId={currentUser.id}
@@ -785,7 +832,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
           )}
         </div>
 
-        {isChatting && !showConversationHome && !isFileSpace && !isTeamSpace ? (
+        {isChatting && !showConversationHome && !isFileSpace && !isSkillSpace && !isTeamSpace ? (
           <footer className="composer-area">
             <div className="composer-stack">
               {contextFiles.length > 0 ? (

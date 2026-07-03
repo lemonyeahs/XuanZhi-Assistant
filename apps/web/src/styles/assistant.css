@@ -2,4 +2,6 @@
 @import './assistant/sidebar.css';
 @import './assistant/agent-create.css';
 @import './assistant/file-space.css';
+@import './assistant/skills.css';
 @import './assistant/settings.css';
+@import './assistant/admin.css';

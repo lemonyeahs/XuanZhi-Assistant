@@ -43,6 +43,7 @@ export interface HostRuntime {
   createAgentContainer(input: AgentContainerSpec): Promise<AgentContainerRef>;
   startAgentContainer(containerName: string): Promise<void>;
   stopAgentContainer(containerName: string): Promise<void>;
+  removeAgentContainer(containerName: string): Promise<void>;
   inspectAgentContainer(containerName: string): Promise<ContainerStatus>;
   listManagedAgentContainers(): Promise<ContainerStatus[]>;
 }

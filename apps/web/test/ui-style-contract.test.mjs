@@ -46,20 +46,23 @@ test('assistant shell exposes the QClaw-style workspace structure', async () => 
 
 test('settings dialog is promoted to a static settings center', async () => {
   const sidebar = await read('src/components/assistant/Sidebar.tsx');
+  const settingsCenter = await read('src/components/assistant/SettingsCenter.tsx');
   const assistantCss = await readAssistantStyles();
 
-  assert.match(sidebar, /settings-shell/, 'expected settings center markup');
-  assert.match(sidebar, /settings-menu-item is-active/, 'expected a selected settings section');
-  assert.match(sidebar, /settings-switch is-on/, 'expected static switch controls');
+  assert.match(sidebar, /<SettingsCenter/, 'expected sidebar to render the settings center');
+  assert.match(settingsCenter, /settings-shell/, 'expected settings center markup');
+  assert.match(settingsCenter, /settings-menu-item is-active/, 'expected a selected settings section');
+  assert.match(settingsCenter, /model-settings-panel/, 'expected model settings to live in settings');
   assert.match(assistantCss, /settings-modal/, 'expected dedicated settings modal sizing');
 });
 
-test('rail avatar opens settings instead of the login dialog', async () => {
+test('rail avatar opens the profile panel instead of the login dialog', async () => {
   const sidebar = await read('src/components/assistant/Sidebar.tsx');
   const assistantCss = await readAssistantStyles();
 
   assert.match(sidebar, /nav-avatar-trigger/, 'expected the rail avatar to be an account trigger');
-  assert.match(sidebar, /setSettingsOpen\(true\)/, 'expected avatar click to open settings');
+  assert.match(sidebar, /setProfileOpen\(true\)/, 'expected avatar click to open the profile panel');
+  assert.match(sidebar, /profile-popover-panel/, 'expected profile panel content to be separate from settings');
   assert.doesNotMatch(sidebar, /setAccountLoginOpen|AccountLoginDialog|account-login-shell/, 'expected the login dialog code to be removed from the sidebar');
   assert.doesNotMatch(sidebar, /aria-label="账户菜单"/, 'expected the footer ellipsis account trigger to be removed');
   assert.doesNotMatch(sidebar, /sidebar-footer/, 'expected the footer account block to be removed');
@@ -182,7 +185,7 @@ test('loaded empty conversations reuse the assistant home instead of an empty me
   );
   assert.match(
     shell,
-    /isChatting && !showConversationHome && !isFileSpace && !isTeamSpace/,
+    /isChatting && !showConversationHome && !isFileSpace && !isSkillSpace && !isTeamSpace/,
     'expected the chat footer composer to stay hidden while the assistant home composer is visible',
   );
 });
@@ -374,7 +377,7 @@ test('agent flow uses the backend-owned user agent and isolates conversations pe
   assert.match(sidebar, /onCreateAgent/, 'expected the agent setup button to open the profile wizard instead of a blank chat');
 
   assert.match(picker, /agent-wizard-page/, 'expected a dedicated agent profile wizard surface');
-  assert.match(picker, /saveProfile/, 'expected the wizard to update the backend-owned agent profile');
+  assert.match(picker, /initializeAgent/, 'expected the wizard to initialize the backend-owned agent profile and runtime');
   assert.match(picker, /existingAgent/, 'expected the wizard to edit the current user agent');
   assert.match(assistantCss, /agent-wizard-page/, 'expected profile wizard layout styles');
   assert.match(assistantCss, /agent-list/, 'expected sidebar multi-agent list styles');

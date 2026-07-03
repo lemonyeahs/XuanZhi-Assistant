@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import * as adminApi from '../../services/adminApi';
 import type { Agent, User } from '../../types/protocol';
 import { Button, Text, toast } from '../ui';
 import { Icon } from '../ui/icons';
+import type { AdminSectionKey } from './Sidebar';
 
 type TeamAdminPageProps = {
+  activeSection: AdminSectionKey;
   currentUser: User;
 };
 
@@ -52,14 +54,52 @@ function runtimeState(row: adminApi.AdminRuntimeAgent): RuntimeRow['state'] {
   return { label: '运行中待检查', tone: 'idle' };
 }
 
+function modelSourceLabel(source?: adminApi.AdminRuntimeAgent['model']['source']) {
+  if (source === 'runtime') return '运行时';
+  if (source === 'agent') return 'Agent 配置';
+  return '平台默认';
+}
+
 function userAgentCount(agents: Agent[], userId: string) {
   return agents.filter((agent) => agent.userId === userId).length;
 }
 
-export function TeamAdminPage({ currentUser }: TeamAdminPageProps) {
+function Metric({ label, value, detail }: { label: string; value: string | number; detail: string }) {
+  return (
+    <div className="team-admin-metric">
+      <span>{label}</span>
+      <strong>{value}</strong>
+      <small>{detail}</small>
+    </div>
+  );
+}
+
+function SectionHeading({
+  eyebrow,
+  title,
+  action,
+}: {
+  eyebrow: string;
+  title: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="team-admin-section-heading">
+      <div>
+        <Text type="secondary">{eyebrow}</Text>
+        <h2>{title}</h2>
+      </div>
+      {action}
+    </div>
+  );
+}
+
+export function TeamAdminPage({ activeSection, currentUser }: TeamAdminPageProps) {
   const [summary, setSummary] = useState<adminApi.AdminSummary>();
   const [loading, setLoading] = useState(false);
   const [actionAgentId, setActionAgentId] = useState<string>();
+  const [orphanAction, setOrphanAction] = useState<string>();
+  const [orphanBindTargets, setOrphanBindTargets] = useState<Record<string, string>>({});
   const [newUser, setNewUser] = useState({ username: '', name: '', password: '', role: 'user' as 'user' | 'admin' });
 
   const load = async () => {
@@ -152,61 +192,68 @@ export function TeamAdminPage({ currentUser }: TeamAdminPageProps) {
     }
   };
 
+  const bindOrphanContainer = async (containerName: string) => {
+    const agentId = orphanBindTargets[containerName];
+    if (!agentId) {
+      toast.error('请选择要绑定的 Agent');
+      return;
+    }
+    setOrphanAction(containerName);
+    try {
+      await adminApi.bindUnboundContainer(containerName, agentId);
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '绑定容器失败');
+    } finally {
+      setOrphanAction(undefined);
+    }
+  };
+
+  const removeOrphanContainer = async (container: adminApi.AdminSummary['unboundContainers'][number]) => {
+    if (container.running) {
+      toast.error('运行中的未绑定容器不能直接删除，请先在宿主机确认并停止它');
+      return;
+    }
+    const confirmed = window.confirm(`确定删除未绑定容器「${container.containerName}」吗？这只删除容器本身，不会删除 Docker volume。`);
+    if (!confirmed) return;
+    setOrphanAction(container.containerName);
+    try {
+      await adminApi.removeUnboundContainer(container.containerName);
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '删除容器失败');
+    } finally {
+      setOrphanAction(undefined);
+    }
+  };
+
   const users = summary?.users ?? [];
   const agents = summary?.agents ?? [];
   const unboundContainers = summary?.unboundContainers ?? [];
   const docker = summary?.docker;
   const platform = summary?.platform;
+  const runningRows = rows.filter((row) => row.container.running);
+  const modelEndpoint = platform?.model.baseUrl || '未配置';
+  const modelName = platform?.model.model || '未配置';
+  const modelReachability = runningRows.some((row) => row.sidecar?.ok || row.model.baseUrl)
+    ? '已接入'
+    : '待检测';
+  const bindableAgents = agents.filter((agent) => !agent.containerName);
 
-  return (
-    <section className="team-admin-page">
-      <header className="team-admin-hero">
-        <div>
-          <Text type="secondary">玄知一体机管理控制台</Text>
-          <h1>用户、Agent 与 Docker 运行时</h1>
-          <p>
-            当前登录管理员：{currentUser.username}。用户是平台账号，Docker 容器是用户 Agent 的运行实例，两者在这里分层管理。
-          </p>
-        </div>
-        <div className="team-admin-hero-actions">
-          <Button icon={<Icon name="loader" />} loading={loading} onClick={() => void load()}>
-            刷新
-          </Button>
-        </div>
-      </header>
-
+  const renderContainers = () => (
+    <>
       <div className="team-admin-metrics">
-        <div className="team-admin-metric">
-          <span>平台用户</span>
-          <strong>{users.length}</strong>
-          <small>{users.filter((user) => user.role === 'admin').length} 个管理员</small>
-        </div>
-        <div className="team-admin-metric">
-          <span>Agent 实例</span>
-          <strong>{agents.length}</strong>
-          <small>{rows.length} 条运行时记录</small>
-        </div>
-        <div className="team-admin-metric">
-          <span>Docker 容器</span>
-          <strong>{docker?.existingContainers ?? 0}</strong>
-          <small>{docker?.runningContainers ?? 0} 个运行中，{unboundContainers.length} 个未绑定</small>
-        </div>
-        <div className="team-admin-metric">
-          <span>健康运行时</span>
-          <strong>{docker?.healthyContainers ?? 0}</strong>
-          <small>{platform?.runtime.containers ? '容器模式已启用' : '容器模式未启用'}</small>
-        </div>
+        <Metric label="Agent 容器" value={rows.length} detail={`${runningRows.length} 个运行中`} />
+        <Metric label="健康实例" value={rows.filter((row) => row.state.tone === 'running' || row.state.tone === 'idle').length} detail="Sidecar 或 Docker 健康可用" />
+        <Metric label="未绑定容器" value={unboundContainers.length} detail="可删除或重新绑定" />
+        <Metric label="运行模式" value={platform?.runtime.containers ? '容器' : '非容器'} detail={platform?.runtime.mode || '-'} />
       </div>
-
       <section className="team-admin-band">
-        <div className="team-admin-section-heading">
-          <div>
-            <Text type="secondary">Docker Runtime</Text>
-            <h2>Agent 容器实例</h2>
-          </div>
-          <span className="team-admin-pill">{docker?.hostId ?? 'local'}</span>
-        </div>
-
+        <SectionHeading
+          eyebrow="Docker Runtime"
+          title="Agent 容器实例"
+          action={<span className="team-admin-pill">{docker?.hostId ?? 'local'}</span>}
+        />
         <div className="team-admin-runtime-list" aria-label="Agent 容器运行时列表">
           {rows.map((row) => (
             <article className="team-admin-runtime-row" key={row.agent.id}>
@@ -244,7 +291,10 @@ export function TeamAdminPage({ currentUser }: TeamAdminPageProps) {
                 </div>
                 <div>
                   <dt>模型</dt>
-                  <dd title={row.model.baseUrl}>{row.model.name || row.sidecar?.status?.model || '-'}</dd>
+                  <dd className="team-admin-model-cell" title={row.model.baseUrl}>
+                    <span>{row.model.label || row.model.name || row.sidecar?.status?.model || '-'}</span>
+                    <small>{modelSourceLabel(row.model.source)} · {row.model.detail || row.model.baseUrl || '-'}</small>
+                  </dd>
                 </div>
                 <div>
                   <dt>Sidecar</dt>
@@ -259,36 +309,18 @@ export function TeamAdminPage({ currentUser }: TeamAdminPageProps) {
               </div>
 
               <div className="team-admin-runtime-actions">
-                <Button
-                  disabled={Boolean(actionAgentId)}
-                  loading={actionAgentId === row.agent.id}
-                  size="small"
-                  onClick={() => void runAction(row.agent.id, 'prepare')}
-                >
+                <Button disabled={Boolean(actionAgentId)} loading={actionAgentId === row.agent.id} size="small" onClick={() => void runAction(row.agent.id, 'prepare')}>
                   准备容器
                 </Button>
-                <Button
-                  disabled={Boolean(actionAgentId) || row.container.running}
-                  loading={actionAgentId === row.agent.id}
-                  size="small"
-                  type="primary"
-                  onClick={() => void runAction(row.agent.id, 'start')}
-                >
+                <Button disabled={Boolean(actionAgentId) || row.container.running} loading={actionAgentId === row.agent.id} size="small" type="primary" onClick={() => void runAction(row.agent.id, 'start')}>
                   启动
                 </Button>
-                <Button
-                  danger
-                  disabled={Boolean(actionAgentId) || !row.container.running}
-                  loading={actionAgentId === row.agent.id}
-                  size="small"
-                  onClick={() => void runAction(row.agent.id, 'stop')}
-                >
+                <Button danger disabled={Boolean(actionAgentId) || !row.container.running} loading={actionAgentId === row.agent.id} size="small" onClick={() => void runAction(row.agent.id, 'stop')}>
                   停止
                 </Button>
               </div>
             </article>
           ))}
-
           {rows.length === 0 ? (
             <section className="workspace-runtime-state">
               <span className="workspace-runtime-state-icon">
@@ -303,136 +335,230 @@ export function TeamAdminPage({ currentUser }: TeamAdminPageProps) {
         </div>
       </section>
 
-      {unboundContainers.length > 0 ? (
-        <section className="team-admin-band is-warning">
-          <div className="team-admin-section-heading">
-            <div>
-              <Text type="secondary">Docker Orphans</Text>
-              <h2>未绑定的 Agent 容器</h2>
-            </div>
-            <span className="team-admin-pill">{unboundContainers.filter((container) => container.running).length} running</span>
-          </div>
-          <div className="team-admin-orphan-list">
-            {unboundContainers.map((container) => (
-              <article className="team-admin-orphan-row" key={container.containerName}>
+      <section className={`team-admin-band ${unboundContainers.length > 0 ? 'is-warning' : ''}`}>
+        <SectionHeading
+          eyebrow="Docker Orphans"
+          title="未绑定容器处理"
+          action={<span className="team-admin-pill">{unboundContainers.filter((container) => container.running).length} running</span>}
+        />
+        <div className="team-admin-orphan-list">
+          {unboundContainers.map((container) => (
+            <article className="team-admin-orphan-row" key={container.containerName}>
+              <div className="team-admin-orphan-main">
                 <span className="team-admin-avatar">?</span>
                 <div>
                   <strong>{container.containerName}</strong>
-                  <small>
-                    {container.running ? '运行中' : '已停止'} · {container.health || '无健康状态'} · {container.image || '未知镜像'}
-                  </small>
+                  <small>{container.running ? '运行中' : '已停止'} · {container.health || '无健康状态'} · {container.image || '未知镜像'}</small>
+                  <small>Container: {shortId(container.containerId)} · Workspace: {container.mounts?.find((mount) => mount.destination === '/workspace')?.name || '-'}</small>
                 </div>
-                <span className="team-admin-status is-error">未绑定</span>
-              </article>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      <div className="team-admin-two-column">
-        <section className="team-admin-band">
-          <div className="team-admin-section-heading">
-            <div>
-              <Text type="secondary">Accounts</Text>
-              <h2>平台用户</h2>
-            </div>
-          </div>
-          <div className="team-admin-create-user">
-            <input
-              aria-label="用户名"
-              placeholder="用户名"
-              value={newUser.username}
-              onChange={(event) => setNewUser((current) => ({ ...current, username: event.target.value }))}
-            />
-            <input
-              aria-label="显示名称"
-              placeholder="显示名称"
-              value={newUser.name}
-              onChange={(event) => setNewUser((current) => ({ ...current, name: event.target.value }))}
-            />
-            <input
-              aria-label="初始密码"
-              placeholder="初始密码"
-              type="password"
-              value={newUser.password}
-              onChange={(event) => setNewUser((current) => ({ ...current, password: event.target.value }))}
-            />
-            <select
-              aria-label="用户角色"
-              value={newUser.role}
-              onChange={(event) => setNewUser((current) => ({ ...current, role: event.target.value === 'admin' ? 'admin' : 'user' }))}
-            >
-              <option value="user">普通用户</option>
-              <option value="admin">管理员</option>
-            </select>
-            <Button loading={actionAgentId === 'new-user'} size="small" type="primary" onClick={() => void createUser()}>
-              新建
-            </Button>
-          </div>
-          <div className="team-admin-user-list">
-            {users.map((user) => (
-              <article className="team-admin-user-row" key={user.id}>
-                <span className="team-admin-avatar is-user">{user.username.slice(0, 1).toUpperCase()}</span>
-                <div>
-                  <strong>{user.name || user.username}</strong>
-                  <small>{user.username} · {roleLabel(user.role)} · {userAgentCount(agents, user.id)} 个 Agent</small>
-                </div>
-                <span className={`team-admin-status ${user.role === 'admin' ? 'is-idle' : 'is-offline'}`}>
-                  {user.role === 'admin' ? 'Admin' : 'User'}
-                </span>
-                <Button
-                  disabled={Boolean(actionAgentId)}
-                  loading={actionAgentId === user.id}
-                  size="small"
-                  onClick={() => void resetPassword(user)}
+              </div>
+              <div className="team-admin-orphan-actions">
+                <select
+                  aria-label={`绑定 ${container.containerName} 到 Agent`}
+                  disabled={Boolean(orphanAction) || bindableAgents.length === 0}
+                  value={orphanBindTargets[container.containerName] ?? ''}
+                  onChange={(event) => setOrphanBindTargets((current) => ({
+                    ...current,
+                    [container.containerName]: event.target.value,
+                  }))}
                 >
-                  重置密码
+                  <option value="">选择要重新绑定的 Agent</option>
+                  {bindableAgents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      {agent.profile?.agentName || agent.name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  disabled={Boolean(orphanAction) || bindableAgents.length === 0}
+                  loading={orphanAction === container.containerName}
+                  size="small"
+                  onClick={() => void bindOrphanContainer(container.containerName)}
+                >
+                  重新绑定
                 </Button>
                 <Button
                   danger
-                  disabled={user.id === currentUser.id || Boolean(actionAgentId)}
-                  loading={actionAgentId === user.id}
+                  disabled={Boolean(orphanAction) || container.running}
+                  loading={orphanAction === container.containerName}
                   size="small"
-                  onClick={() => void deleteUser(user)}
+                  onClick={() => void removeOrphanContainer(container)}
                 >
-                  移除
+                  删除容器
                 </Button>
-              </article>
-            ))}
-          </div>
-        </section>
+              </div>
+            </article>
+          ))}
+          {unboundContainers.length === 0 ? <p className="team-admin-empty-line">当前没有发现未绑定的 Agent 容器。</p> : null}
+        </div>
+        <p className="team-admin-note">
+          重新绑定适合容器记录丢失但工作区还要保留的情况；删除容器适合确认无用的已停止容器。删除不会清理 Docker volume，避免误删用户文件。
+        </p>
+      </section>
+    </>
+  );
 
-        <section className="team-admin-band">
-          <div className="team-admin-section-heading">
-            <div>
-              <Text type="secondary">Platform</Text>
-              <h2>运行配置</h2>
-            </div>
+  const renderUsers = () => (
+    <>
+      <div className="team-admin-metrics">
+        <Metric label="全部用户" value={users.length} detail={`${users.filter((user) => user.role === 'user').length} 个普通用户`} />
+        <Metric label="管理员" value={users.filter((user) => user.role === 'admin').length} detail="拥有平台级操作权限" />
+        <Metric label="Agent 绑定" value={agents.length} detail={`${agents.filter((agent) => agent.containerName).length} 个有容器记录`} />
+        <Metric label="待初始化" value={agents.filter((agent) => !agent.profile).length} detail="尚未完成个人 Agent 配置" />
+      </div>
+      <section className="team-admin-band">
+        <SectionHeading eyebrow="Accounts" title="平台用户" />
+        <div className="team-admin-create-user">
+          <input aria-label="用户名" placeholder="用户名" value={newUser.username} onChange={(event) => setNewUser((current) => ({ ...current, username: event.target.value }))} />
+          <input aria-label="显示名称" placeholder="显示名称" value={newUser.name} onChange={(event) => setNewUser((current) => ({ ...current, name: event.target.value }))} />
+          <input aria-label="初始密码" placeholder="初始密码" type="password" value={newUser.password} onChange={(event) => setNewUser((current) => ({ ...current, password: event.target.value }))} />
+          <select aria-label="用户角色" value={newUser.role} onChange={(event) => setNewUser((current) => ({ ...current, role: event.target.value === 'admin' ? 'admin' : 'user' }))}>
+            <option value="user">普通用户</option>
+            <option value="admin">管理员</option>
+          </select>
+          <Button loading={actionAgentId === 'new-user'} size="small" type="primary" onClick={() => void createUser()}>
+            新建
+          </Button>
+        </div>
+        <div className="team-admin-user-list">
+          {users.map((user) => (
+            <article className="team-admin-user-row" key={user.id}>
+              <span className="team-admin-avatar is-user">{user.username.slice(0, 1).toUpperCase()}</span>
+              <div>
+                <strong>{user.name || user.username}</strong>
+                <small>{user.username} · {roleLabel(user.role)} · {userAgentCount(agents, user.id)} 个 Agent</small>
+              </div>
+              <span className={`team-admin-status ${user.role === 'admin' ? 'is-idle' : 'is-offline'}`}>
+                {user.role === 'admin' ? 'Admin' : 'User'}
+              </span>
+              <Button disabled={Boolean(actionAgentId)} loading={actionAgentId === user.id} size="small" onClick={() => void resetPassword(user)}>
+                重置密码
+              </Button>
+              <Button danger disabled={user.id === currentUser.id || Boolean(actionAgentId)} loading={actionAgentId === user.id} size="small" onClick={() => void deleteUser(user)}>
+                移除
+              </Button>
+            </article>
+          ))}
+        </div>
+      </section>
+    </>
+  );
+
+  const renderModels = () => (
+    <>
+      <div className="team-admin-metrics">
+        <Metric label="模型服务" value={modelReachability} detail={modelName} />
+        <Metric label="Agent 接入" value={rows.filter((row) => row.model.name || row.sidecar?.status?.model).length} detail={`${rows.filter((row) => row.sidecar?.ok).length} 个 Sidecar 正常`} />
+        <Metric label="Gateway" value={platform?.gateway?.connected ? '已连接' : '未连接'} detail={platform?.gateway?.endpoint || 'OpenClaw Gateway'} />
+        <Metric label="平台默认" value={modelName} detail={modelEndpoint} />
+      </div>
+      <section className="team-admin-band">
+        <SectionHeading eyebrow="Model Runtime" title="模型运行情况" />
+        <div className="team-admin-model-grid">
+          <div className="team-admin-model-panel">
+            <span className="team-admin-model-kicker">模型服务</span>
+            <strong>{modelName}</strong>
+            <mark className={`team-admin-status ${modelReachability === '已接入' ? 'is-running' : 'is-idle'}`}>{modelReachability}</mark>
           </div>
           <dl className="team-admin-config-list">
             <div>
-              <dt>访问入口</dt>
-              <dd>{platform?.device.publicBaseUrl || '-'}</dd>
+              <dt>提供方</dt>
+              <dd>{platform?.model.type || '-'}</dd>
             </div>
             <div>
-              <dt>运行模式</dt>
-              <dd>{platform?.runtime.mode || '-'}</dd>
+              <dt>API 地址</dt>
+              <dd title={modelEndpoint}>{modelEndpoint}</dd>
             </div>
             <div>
-              <dt>注册时创建容器</dt>
-              <dd>{platform?.runtime.provisionOnRegister ? '开启' : '关闭'}</dd>
+              <dt>平台默认</dt>
+              <dd>{modelName}</dd>
             </div>
             <div>
-              <dt>模型</dt>
-              <dd>{platform?.model.model || '-'}</dd>
+              <dt>Agent 侧接入</dt>
+              <dd>{rows.filter((row) => row.model.name || row.sidecar?.status?.model).length} 个实例</dd>
             </div>
             <div>
-              <dt>模型地址</dt>
-              <dd>{platform?.model.baseUrl || '-'}</dd>
+              <dt>Sidecar 正常</dt>
+              <dd>{rows.filter((row) => row.sidecar?.ok).length} 个</dd>
+            </div>
+            <div>
+              <dt>Gateway</dt>
+              <dd>{platform?.gateway?.connected ? '已连接' : '未连接'}</dd>
             </div>
           </dl>
-        </section>
+        </div>
+        <p className="team-admin-note">
+          这里展示平台默认模型和 Agent 侧可见的模型连接。容器列表中的模型字段会标注来源：运行时、Agent 配置或平台默认。
+        </p>
+      </section>
+    </>
+  );
+
+  const renderPermissions = () => (
+    <section className="team-admin-band">
+      <SectionHeading eyebrow="Access Control" title="管理员权限边界" />
+      <div className="team-admin-policy-grid">
+        {[
+          ['用户管理', '创建账号、重置密码、移除非当前登录账号。'],
+          ['容器管理', '准备、启动、停止用户 Agent 容器，不直接删除运行中容器。'],
+          ['模型观察', '查看模型 API 与 Agent 接入状态，后续可加入模型重启审批。'],
+          ['审计留痕', '关键管理动作应写入审计记录，便于回放和定位事故。'],
+        ].map(([title, detail]) => (
+          <article className="team-admin-policy-item" key={title}>
+            <Icon name="check-circle" />
+            <div>
+              <strong>{title}</strong>
+              <small>{detail}</small>
+            </div>
+          </article>
+        ))}
       </div>
+    </section>
+  );
+
+  const renderAudit = () => (
+    <section className="team-admin-band">
+      <SectionHeading eyebrow="Audit" title="近期管理动作" />
+      <div className="team-admin-audit-list">
+        {[
+          ['只读快照', `当前管理员 ${currentUser.username} 打开控制台并刷新平台摘要。`],
+          ['容器动作', '准备、启动、停止 Agent 容器会通过后端管理员接口执行。'],
+          ['用户动作', '创建、重置密码、移除用户均需管理员身份校验。'],
+        ].map(([title, detail]) => (
+          <article className="team-admin-audit-row" key={title}>
+            <span>{title}</span>
+            <p>{detail}</p>
+          </article>
+        ))}
+      </div>
+      <p className="team-admin-note">当前审计为前端说明视图；后续建议落库保存 actor、action、target、result、createdAt。</p>
+    </section>
+  );
+
+  const sectionBody = {
+    users: renderUsers,
+    containers: renderContainers,
+    models: renderModels,
+    permissions: renderPermissions,
+    audit: renderAudit,
+  }[activeSection];
+
+  return (
+    <section className="team-admin-page">
+      <header className="team-admin-topbar">
+        <div>
+          <Text type="secondary">玄知一体机管理控制台</Text>
+          <h1>平台、容器、模型与权限</h1>
+          <p>当前管理员：{currentUser.username}。这里与普通用户工作台隔离，只处理平台级运维和权限动作。</p>
+        </div>
+        <div className="team-admin-hero-actions">
+          <Button icon={<Icon name="loader" />} loading={loading} onClick={() => void load()}>
+            刷新
+          </Button>
+        </div>
+      </header>
+
+      {sectionBody()}
     </section>
   );
 }

@@ -4,10 +4,11 @@ import { Conversations } from '@ant-design/x';
 import { Avatar, Button, Input, Modal, Text, Tooltip } from '../ui';
 import { Icon } from '../ui/icons';
 import type { FileAssetCategory, Task, User } from '../../types/protocol';
-import { AgentProfilePanel } from './AgentProfilePanel';
+import { SettingsCenter } from './SettingsCenter';
 
 type SidebarProps = {
   activeKey?: string;
+  activeAdminSection?: AdminSectionKey;
   activeAgentId: string;
   activeWorkspace: WorkspaceKey;
   agentItems: SidebarAgentItem[];
@@ -19,6 +20,7 @@ type SidebarProps = {
   tasks: Task[];
   canCreateConversation: boolean;
   onActiveChange: (taskId: string) => void;
+  onAdminSectionChange?: (section: AdminSectionKey) => void;
   onAgentSelect: (agentId: string) => void;
   onCreateConversation: () => void;
   onCreateAgent: () => void;
@@ -28,7 +30,8 @@ type SidebarProps = {
   onLogout: () => void;
 };
 
-export type WorkspaceKey = 'chat' | 'file' | 'team';
+export type WorkspaceKey = 'chat' | 'file' | 'skills' | 'team';
+export type AdminSectionKey = 'users' | 'containers' | 'models' | 'permissions' | 'audit';
 
 export type SidebarAgentItem = {
   id: string;
@@ -59,10 +62,20 @@ function formatConversationTime(value: string) {
 const userNavRailItems: Array<{ key: WorkspaceKey; label: string; icon: ReactNode }> = [
   { key: 'chat', label: '对话', icon: <Icon name="message" /> },
   { key: 'file', label: '文件', icon: <Icon name="file-text" /> },
+  { key: 'skills', label: '技能', icon: <Icon name="book" /> },
 ];
 
-const adminNavRailItems: Array<{ key: WorkspaceKey; label: string; icon: ReactNode }> = [
-  { key: 'team', label: '管理', icon: <Icon name="database" /> },
+const adminSectionItems: Array<{
+  key: AdminSectionKey;
+  label: string;
+  description: string;
+  icon: ReactNode;
+}> = [
+  { key: 'users', label: '用户', description: '账号、角色、密码维护', icon: <Icon name="user" /> },
+  { key: 'containers', label: 'Docker 容器', description: 'Agent 实例与孤儿容器', icon: <Icon name="database" /> },
+  { key: 'models', label: '模型运行情况', description: 'vLLM / Qwen 接入状态', icon: <Icon name="experiment" /> },
+  { key: 'permissions', label: '权限', description: '管理员边界与操作策略', icon: <Icon name="lock" /> },
+  { key: 'audit', label: '审计', description: '近期管理动作与风险', icon: <Icon name="file-search" /> },
 ];
 
 const fileCategories: Array<{ key: FileAssetCategory | 'all'; label: string; icon: ReactNode }> = [
@@ -75,110 +88,6 @@ const fileCategories: Array<{ key: FileAssetCategory | 'all'; label: string; ico
   { key: 'reports', label: 'PDF', icon: <Icon name="file-search" /> },
   { key: 'others', label: '其他', icon: <Icon name="more" /> },
 ];
-
-const settingsMenuItems = [
-  { key: 'general', label: '通用设置', icon: <Icon name="settings" /> },
-  { key: 'agent-profile', label: '智能体配置', icon: <Icon name="tool" /> },
-];
-
-function SettingsCenter({ currentUser, onLogout }: { currentUser: User; onLogout: () => void }) {
-  const [activeSetting, setActiveSetting] = useState('general');
-  const isAdmin = currentUser.role === 'admin';
-  const activeLabel = settingsMenuItems.find((m) => m.key === activeSetting)?.label ?? '通用设置';
-
-  return (
-    <div className="settings-shell">
-      <aside className="settings-sidebar">
-        <Text className="settings-title" strong>
-          设置
-        </Text>
-        <div className="settings-menu">
-          {settingsMenuItems.map((item) => (
-            <button
-              key={item.key}
-              className={activeSetting === item.key ? 'settings-menu-item is-active' : 'settings-menu-item'}
-              type="button"
-              onClick={() => setActiveSetting(item.key)}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </div>
-      </aside>
-
-      <section className="settings-content">
-        <div className="settings-content-header">
-          <Text strong>{activeLabel}</Text>
-        </div>
-
-        {activeSetting === 'agent-profile' ? (
-          <AgentProfilePanel currentUserId={currentUser.id} isAdmin={isAdmin} />
-        ) : (
-          <>
-            <div className="settings-card">
-              <div className="settings-row">
-                <Text strong>头像</Text>
-                <Avatar size={42} icon={<Icon name="user" />} />
-              </div>
-              <div className="settings-row">
-                <Text strong>用户名</Text>
-                <span className="settings-user-badge">
-                  <Icon name="check-circle" />
-                  {currentUser.name}
-                </span>
-              </div>
-              <div className="settings-row">
-                <Text strong>外观</Text>
-                <button className="settings-select" type="button">
-                  浅色模式
-                  <Icon name="chevron-right-panel" />
-                </button>
-              </div>
-              <div className="settings-row is-stacked">
-                <div className="settings-row-title">
-                  <Text strong>字体大小</Text>
-                  <Text type="secondary">中</Text>
-                </div>
-                <div className="settings-slider" aria-hidden="true">
-                  <span />
-                </div>
-                <div className="settings-scale">
-                  <span>小</span>
-                  <span>中</span>
-                  <span>大</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="settings-switch-list">
-              {[
-                ['安全管家', '开启后可实时保护 AI 安全，防范漏洞攻击、拦截恶意指令。'],
-                ['休眠阻止', '开启后电脑不会进入休眠模式，玄知助手会保持活跃状态。'],
-                ['云端同步', 'AI 生成的文件将自动同步至云端，方便跨设备访问和备份。'],
-                ['高级功能设置', '高级功能使用过程中会带来额外 Token 消耗。'],
-              ].map(([title, description]) => (
-                <div className="settings-switch-row" key={title}>
-                  <span>
-                    <Text strong>{title}</Text>
-                    <Text type="secondary">{description}</Text>
-                  </span>
-                  <button className="settings-switch is-on" type="button" aria-pressed="true">
-                    <span />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        <Button type="text" className="settings-logout-button" onClick={onLogout}>
-          退出当前账号
-        </Button>
-      </section>
-    </div>
-  );
-}
 
 function FileSidebarPanel({
   activeCategory,
@@ -223,6 +132,7 @@ function FileSidebarPanel({
 
 export function Sidebar({
   activeKey,
+  activeAdminSection = 'containers',
   activeAgentId,
   activeWorkspace,
   agentItems,
@@ -234,6 +144,7 @@ export function Sidebar({
   tasks,
   canCreateConversation,
   onActiveChange,
+  onAdminSectionChange,
   onAgentSelect,
   onCreateConversation,
   onCreateAgent,
@@ -243,8 +154,10 @@ export function Sidebar({
   onLogout,
 }: SidebarProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const hasActiveTask = agentItems.some((agent) => agent.isRunning);
-  const navRailItems = currentUser.role === 'admin' ? adminNavRailItems : userNavRailItems;
+  const isAdmin = currentUser.role === 'admin';
+  const navRailItems = userNavRailItems;
 
   const sortedTasks = [...tasks].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const conversationItems = sortedTasks.map((task) => {
@@ -274,29 +187,40 @@ export function Sidebar({
   });
 
   return (
-    <aside className={`assistant-sidebar ${collapsed ? 'is-rail-only' : ''}`}>
+    <aside className={`assistant-sidebar ${collapsed ? 'is-rail-only' : ''} ${isAdmin ? 'is-admin-sidebar' : ''}`}>
       <nav className="assistant-nav-rail" aria-label="主导航">
         <button
           className="nav-avatar-trigger"
           type="button"
-          aria-label="打开设置"
-          onClick={() => setSettingsOpen(true)}
+          aria-label="Open profile"
+          onClick={() => setProfileOpen(true)}
         >
           <Avatar size={38} icon={<Icon name="user" />} />
         </button>
         <div className="nav-rail-list">
-          {navRailItems.map((item) => (
-            <button
-              key={item.key}
-              className={item.key === activeWorkspace ? 'nav-rail-item is-active' : 'nav-rail-item'}
-              type="button"
-              aria-current={item.key === activeWorkspace ? 'page' : undefined}
-              onClick={() => onWorkspaceChange(item.key)}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
+          {isAdmin ? adminSectionItems.map((item) => (
+              <button
+                key={item.key}
+                className={item.key === activeAdminSection ? 'nav-rail-item is-active' : 'nav-rail-item'}
+                type="button"
+                aria-current={item.key === activeAdminSection ? 'page' : undefined}
+                onClick={() => onAdminSectionChange?.(item.key)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            )) : navRailItems.map((item) => (
+              <button
+                key={item.key}
+                className={item.key === activeWorkspace ? 'nav-rail-item is-active' : 'nav-rail-item'}
+                type="button"
+                aria-current={item.key === activeWorkspace ? 'page' : undefined}
+                onClick={() => onWorkspaceChange(item.key)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
         </div>
         <div className="nav-rail-bottom">
           <Tooltip title="展开侧栏">
@@ -346,17 +270,32 @@ export function Sidebar({
             counts={fileCounts}
             onCategoryChange={onFileCategoryChange}
           />
+        ) : activeWorkspace === 'skills' ? (
+          <div className="admin-sidebar-panel">
+            <div className="admin-sidebar-header">
+              <Text className="file-sidebar-title" strong>技能</Text>
+              <Text type="secondary">商店、我的技能与当前 Agent 安装状态</Text>
+            </div>
+            <div className="admin-sidebar-summary">
+              <span>当前 Agent</span>
+              <strong>{agentItems.find((agent) => agent.id === activeAgentId)?.name ?? '未选择'}</strong>
+              <small>技能会安装进这个 Agent 的独立容器，不影响其它账号。</small>
+            </div>
+          </div>
         ) : activeWorkspace === 'team' ? (
           <div className="admin-sidebar-panel">
-            <Text className="file-sidebar-title" strong>
-              管理控制台
-            </Text>
-            <Text type="secondary">用户、Agent、Docker 容器和运行配置。</Text>
-            <div className="admin-sidebar-links">
-              <span>概览</span>
-              <span>Agent 容器</span>
-              <span>平台用户</span>
-              <span>运行配置</span>
+            <div className="admin-sidebar-header">
+              <Text className="file-sidebar-title" strong>
+                {adminSectionItems.find((item) => item.key === activeAdminSection)?.label ?? '管理控制台'}
+              </Text>
+              <Text type="secondary">
+                {adminSectionItems.find((item) => item.key === activeAdminSection)?.description ?? '平台级管理能力'}
+              </Text>
+            </div>
+            <div className="admin-sidebar-summary">
+              <span>当前模块</span>
+              <strong>{adminSectionItems.find((item) => item.key === activeAdminSection)?.label}</strong>
+              <small>操作只作用于平台管理域，不进入普通用户聊天工作台。</small>
             </div>
           </div>
         ) : (
@@ -454,7 +393,28 @@ export function Sidebar({
         centered
         onCancel={() => setSettingsOpen(false)}
       >
-        <SettingsCenter currentUser={currentUser} onLogout={onLogout} />
+        <SettingsCenter activeAgentId={activeAgentId} currentUser={currentUser} onLogout={onLogout} />
+      </Modal>
+      <Modal
+        title="个人"
+        open={profileOpen}
+        footer={null}
+        width={420}
+        className="profile-modal"
+        centered
+        onCancel={() => setProfileOpen(false)}
+      >
+        <div className="profile-popover-panel">
+          <Avatar size={54} icon={<Icon name="user" />} />
+          <div className="profile-popover-copy">
+            <Text strong>{currentUser.name}</Text>
+            <Text type="secondary">{currentUser.role === 'admin' ? '管理员账号' : '普通用户账号'}</Text>
+          </div>
+          <div className="profile-popover-actions">
+            <Button onClick={() => { setProfileOpen(false); setSettingsOpen(true); }}>打开设置</Button>
+            <Button type="text" onClick={onLogout}>退出登录</Button>
+          </div>
+        </div>
       </Modal>
     </aside>
   );

@@ -32,7 +32,8 @@
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 
-.assistant-main.is-file-space {
+.assistant-main.is-file-space,
+.assistant-main.is-skill-space {
   grid-template-rows: minmax(0, 1fr);
 }
 
@@ -106,6 +107,14 @@
   min-height: 0;
   padding: 0;
   overflow: hidden;
+}
+
+.workspace-body.is-skills {
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: auto;
+  background: #f7f8fb;
 }
 
 .task-chat-column {

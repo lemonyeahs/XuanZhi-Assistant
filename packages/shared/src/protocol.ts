@@ -372,7 +372,37 @@ export type Agent = {
   profile?: XuanzhiAgentProfile | null;
   emoji?: string;
   model?: string;
+  modelConfig?: AgentModelConfig | null;
   createdAt: string;
+  updatedAt: string;
+};
+
+export type AgentModelConfig = {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKeyConfigured: boolean;
+  updatedAt: string;
+};
+
+export type ModelProviderPreset = {
+  key: string;
+  name: string;
+  provider: string;
+  baseUrl: string;
+  model: string;
+  description: string;
+  requiresApiKey: boolean;
+  category: 'local' | 'cloud' | 'custom';
+  available?: boolean;
+  reason?: string;
+  modelIds?: string[];
+};
+
+export type ModelOptionsResponse = {
+  defaultConfig: AgentModelConfig;
+  local: ModelProviderPreset;
+  presets: ModelProviderPreset[];
   updatedAt: string;
 };
 

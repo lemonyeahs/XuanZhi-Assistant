@@ -103,6 +103,33 @@ export type SidecarConfigureInput = {
   files?: SidecarProfileFile[];
 };
 
+export type SidecarSkill = {
+  slug: string;
+  name: string;
+  version: string;
+  summary?: string;
+  category?: string;
+  enabled?: boolean;
+  installedAt?: string;
+  updatedAt?: string;
+};
+
+export type SidecarInstallSkillInput = {
+  slug: string;
+  name: string;
+  version: string;
+  category: string;
+  summary: string;
+  skillMarkdown: string;
+};
+
+export type SidecarModelConfigInput = {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+};
+
 export type SidecarInitializeResult = {
   ok: boolean;
   initialized: boolean;
@@ -196,6 +223,36 @@ export class SidecarClient implements AgentRuntimeClient {
     );
   }
 
+  async listSkills() {
+    return this.request<{ ok: boolean; skills: SidecarSkill[] }>('GET', '/agent/skills');
+  }
+
+  async installSkill(input: SidecarInstallSkillInput) {
+    return this.request<{ ok: boolean; installed: SidecarSkill; skills: SidecarSkill[] }>(
+      'POST',
+      '/agent/skills/install',
+      input,
+    );
+  }
+
+  async updateSkill(slug: string, input: { enabled?: boolean }) {
+    return this.request<{ ok: boolean; skill: SidecarSkill }>(
+      'PATCH',
+      `/agent/skills/${encodeURIComponent(slug)}`,
+      input,
+    );
+  }
+
+  async configureModel(input: SidecarModelConfigInput) {
+    return this.request<{
+      ok: boolean;
+      modelProvider: string;
+      model: string;
+      baseUrl: string;
+      apiKeyConfigured: boolean;
+    }>('POST', '/agent/model', input);
+  }
+
   private async chatStream(input: SidecarChatInput, onEvent: (event: SidecarChatStreamEvent) => void) {
     const response = await fetch(new URL('/agent/chat/stream', this.normalizedBaseUrl()), {
       method: 'POST',
@@ -256,7 +313,7 @@ export class SidecarClient implements AgentRuntimeClient {
     return finalEvent;
   }
 
-  private async request<T>(method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<T> {
+  private async request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {

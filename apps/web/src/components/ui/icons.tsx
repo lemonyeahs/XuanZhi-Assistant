@@ -2,6 +2,7 @@ import type { SVGProps } from 'react';
 
 type IconName =
   | 'arrow-left'
+  | 'arrow-right'
   | 'alert-triangle'
   | 'book'
   | 'bulb'
@@ -49,6 +50,7 @@ type IconProps = SVGProps<SVGSVGElement> & {
 const paths: Record<IconName, string[]> = {
   'alert-triangle': ['M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z', 'M12 9v4', 'M12 17h.01'],
   'arrow-left': ['M19 12H5', 'M12 19l-7-7 7-7'],
+  'arrow-right': ['M5 12h14', 'M12 5l7 7-7 7'],
   book: ['M4 19.5A2.5 2.5 0 0 1 6.5 17H20', 'M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z'],
   bulb: ['M9 18h6', 'M10 22h4', 'M12 2a7 7 0 0 0-4 12.75V16h8v-1.25A7 7 0 0 0 12 2z'],
   check: ['M20 6 9 17l-5-5'],

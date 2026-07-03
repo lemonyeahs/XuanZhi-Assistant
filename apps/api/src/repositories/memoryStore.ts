@@ -556,6 +556,7 @@ export class MemoryStore {
     profile?: Agent['profile'];
     emoji?: string;
     model?: string;
+    modelConfig?: Agent['modelConfig'];
   }) {
     const id = `agent_${randomUUID()}`;
     const agent: Agent = {
@@ -577,6 +578,7 @@ export class MemoryStore {
       profile: input.profile ?? null,
       emoji: input.emoji,
       model: input.model,
+      modelConfig: input.modelConfig ?? null,
       createdAt: nowIso(),
       updatedAt: nowIso(),
     };
@@ -630,6 +632,20 @@ export class MemoryStore {
       volumeName: input.volumeName ?? agent.volumeName,
       sidecarInternalUrl: input.sidecarInternalUrl ?? agent.sidecarInternalUrl,
       sidecarUrl: input.sidecarUrl ?? agent.sidecarUrl,
+      updatedAt: nowIso(),
+    };
+    this.agents.set(agentId, updated);
+    this.persistAgents();
+    return updated;
+  }
+
+  updateAgentModelConfig(agentId: string, modelConfig: Agent['modelConfig']) {
+    const agent = this.agents.get(agentId);
+    if (!agent) return undefined;
+    const updated: Agent = {
+      ...agent,
+      model: modelConfig?.model ?? agent.model,
+      modelConfig,
       updatedAt: nowIso(),
     };
     this.agents.set(agentId, updated);

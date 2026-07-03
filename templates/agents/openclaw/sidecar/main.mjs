@@ -10,7 +10,7 @@ const workspace = process.env.WORKSPACE ?? '/workspace';
 const gatewayUrl = `ws://${process.env.OPENCLAW_GATEWAY_HOST ?? '127.0.0.1'}:${process.env.OPENCLAW_GATEWAY_PORT ?? '18789'}`;
 const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-token';
 const sidecarProtocolVersion = 1;
-const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize'];
+const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'skills.install', 'skills.status', 'model.configure'];
 const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
 
 function sendJson(res, statusCode, body) {
@@ -57,6 +57,203 @@ async function writeWorkspaceFile(name, content) {
 
 async function readWorkspaceFile(name) {
   return readFile(workspacePath(name), 'utf8');
+}
+
+async function readOpenClawConfig() {
+  try {
+    return JSON.parse(await readWorkspaceFile('config/openclaw.json'));
+  } catch {
+    return {};
+  }
+}
+
+async function writeOpenClawConfig(config) {
+  await writeWorkspaceFile('config/openclaw.json', JSON.stringify(config, null, 2));
+}
+
+function safeModelField(value, field) {
+  const text = String(value || '').trim();
+  if (!text) {
+    throw new Error(`${field} is required`);
+  }
+  if (text.length > 500) {
+    throw new Error(`${field} is too long`);
+  }
+  return text;
+}
+
+async function readModelConfig() {
+  const config = await readOpenClawConfig();
+  const providers = config?.models?.providers && typeof config.models.providers === 'object'
+    ? config.models.providers
+    : {};
+  const provider = Object.keys(providers)[0] || process.env.MODEL_PROVIDER || 'openai-compatible';
+  const providerConfig = providers[provider] || {};
+  const model = Array.isArray(providerConfig.models) && providerConfig.models[0]
+    ? providerConfig.models[0].id || providerConfig.models[0].name
+    : process.env.MODEL_NAME || null;
+  return {
+    provider,
+    baseUrl: providerConfig.baseUrl || process.env.MODEL_BASE_URL || '',
+    model,
+    apiKeyConfigured: Boolean(providerConfig.apiKey && providerConfig.apiKey !== 'EMPTY'),
+  };
+}
+
+async function configureModel(body) {
+  const provider = safeModelField(body.provider, 'provider');
+  const baseUrl = safeModelField(body.baseUrl, 'baseUrl').replace(/\/+$/, '');
+  const model = safeModelField(body.model, 'model');
+  const apiKey = typeof body.apiKey === 'string' && body.apiKey.trim()
+    ? body.apiKey.trim()
+    : undefined;
+  const current = await readOpenClawConfig();
+  const existingProvider = current?.models?.providers?.[provider] || {};
+  const nextApiKey = apiKey || existingProvider.apiKey || 'EMPTY';
+  const config = {
+    ...current,
+    gateway: {
+      ...(current.gateway || {}),
+      auth: {
+        ...(current.gateway?.auth || {}),
+        mode: 'token',
+        token: process.env.OPENCLAW_GATEWAY_TOKEN || current.gateway?.auth?.token || 'xuanzhi-sidecar-dev-token',
+      },
+    },
+    models: {
+      ...(current.models || {}),
+      mode: 'merge',
+      providers: {
+        [provider]: {
+          ...existingProvider,
+          baseUrl,
+          apiKey: nextApiKey,
+          api: existingProvider.api || 'openai-completions',
+          models: [
+            {
+              ...(Array.isArray(existingProvider.models) && existingProvider.models[0] ? existingProvider.models[0] : {}),
+              id: model,
+              name: model,
+              reasoning: true,
+              input: ['text'],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 204800,
+              maxTokens: 32768,
+              api: existingProvider.api || 'openai-completions',
+            },
+          ],
+        },
+      },
+    },
+  };
+  await writeOpenClawConfig(config);
+  return {
+    ok: true,
+    modelProvider: provider,
+    model,
+    baseUrl,
+    apiKeyConfigured: nextApiKey !== 'EMPTY',
+  };
+}
+
+function safeSkillSlug(value) {
+  const slug = String(value || '').trim();
+  if (!/^[a-z0-9][a-z0-9._-]{1,80}$/i.test(slug)) {
+    throw new Error(`Invalid skill slug: ${value}`);
+  }
+  return slug;
+}
+
+async function readSkillIndex() {
+  try {
+    const parsed = JSON.parse(await readWorkspaceFile('config/skills.json'));
+    return {
+      version: 1,
+      installed: Array.isArray(parsed.installed) ? parsed.installed : [],
+    };
+  } catch {
+    return { version: 1, installed: [] };
+  }
+}
+
+async function writeSkillIndex(index) {
+  await writeWorkspaceFile('config/skills.json', JSON.stringify(index, null, 2));
+}
+
+function normalizeSkillForIndex(skill) {
+  const slug = safeSkillSlug(skill.slug);
+  return {
+    slug,
+    name: String(skill.name || slug),
+    version: String(skill.version || '1.0.0'),
+    summary: String(skill.summary || ''),
+    category: String(skill.category || 'general'),
+    enabled: skill.enabled !== false,
+    installedAt: skill.installedAt || new Date().toISOString(),
+  };
+}
+
+async function installSkill(body) {
+  const skill = normalizeSkillForIndex(body);
+  const skillMarkdown = String(body.skillMarkdown || body.content || '').trim();
+  if (!skillMarkdown) {
+    throw new Error('skillMarkdown is required');
+  }
+
+  const basePath = `skills/${skill.slug}`;
+  await writeWorkspaceFile(`${basePath}/SKILL.md`, skillMarkdown.endsWith('\n') ? skillMarkdown : `${skillMarkdown}\n`);
+  await writeWorkspaceFile(`${basePath}/skill.json`, JSON.stringify(skill, null, 2));
+
+  const index = await readSkillIndex();
+  const installed = [
+    ...index.installed.filter((item) => item.slug !== skill.slug),
+    skill,
+  ].sort((left, right) => left.slug.localeCompare(right.slug));
+  await writeSkillIndex({ version: 1, installed });
+  return {
+    ok: true,
+    workspace,
+    installed: skill,
+    installedPath: `${basePath}/SKILL.md`,
+    restartRequired: false,
+  };
+}
+
+async function updateSkill(body) {
+  const slug = safeSkillSlug(body.slug);
+  const index = await readSkillIndex();
+  const current = index.installed.find((item) => item.slug === slug);
+  if (!current) {
+    throw new Error(`Skill is not installed: ${slug}`);
+  }
+  const next = {
+    ...current,
+    enabled: typeof body.enabled === 'boolean' ? body.enabled : current.enabled,
+    updatedAt: new Date().toISOString(),
+  };
+  const installed = index.installed.map((item) => (item.slug === slug ? next : item));
+  await writeSkillIndex({ version: 1, installed });
+  return { ok: true, skill: next };
+}
+
+async function installedSkillsContext() {
+  const index = await readSkillIndex();
+  const enabled = index.installed.filter((skill) => skill.enabled !== false);
+  if (!enabled.length) return '';
+  return [
+    '## Installed Skills',
+    '',
+    'The following reviewed skills are installed in this isolated workspace. Use them when the user request matches their description.',
+    '',
+    ...enabled.map((skill) => [
+      `### ${skill.name} (${skill.slug})`,
+      `- Version: ${skill.version}`,
+      `- Category: ${skill.category}`,
+      `- Summary: ${skill.summary || 'No summary provided.'}`,
+      `- Instruction file: /workspace/skills/${skill.slug}/SKILL.md`,
+      '',
+    ].join('\n')),
+  ].join('\n');
 }
 
 function profileHash(files) {
@@ -213,6 +410,39 @@ async function writeInitState(state) {
   await writeWorkspaceFile('.xuanzhi/init-state.json', JSON.stringify(state, null, 2));
 }
 
+function splitAgentSessionKey(sessionKey) {
+  const match = String(sessionKey || '').match(/^agent:([^:]+):(.+)$/);
+  return match ? { agentId: match[1], suffix: match[2] } : null;
+}
+
+function translateAgentSessionKey(sessionKey, runtimeAgentId) {
+  const parts = splitAgentSessionKey(sessionKey);
+  if (!parts) return sessionKey;
+  return `agent:${runtimeAgentId}:${parts.suffix}`;
+}
+
+async function ensureGatewayRuntimeAgent(request, platformAgentId) {
+  const state = await readInitState();
+  if (state?.runtimeAgentId) {
+    return state.runtimeAgentId;
+  }
+
+  const runtimeAgentId = process.env.OPENCLAW_AGENT_ID || 'main';
+  const workspaceName = `xuanzhi-${String(process.env.XUANZHI_AGENT_ID || platformAgentId || 'agent')
+    .replace(/[^a-zA-Z0-9_.-]+/g, '-')
+    .slice(0, 80)}`;
+
+  await writeInitState({
+    ...(state || {}),
+    initialized: state?.initialized ?? true,
+    platformAgentId: state?.platformAgentId || process.env.XUANZHI_AGENT_ID || platformAgentId,
+    runtimeAgentId,
+    runtimeAgentWorkspace: workspaceName,
+    runtimeAgentBoundAt: new Date().toISOString(),
+  });
+  return runtimeAgentId;
+}
+
 async function buildBootstrapContext() {
   const state = await readInitState();
   const files = await readWorkspaceFiles(profileFileNames);
@@ -224,6 +454,7 @@ async function buildBootstrapContext() {
   const fileSections = availableFiles
     .map((file) => `## ${file.name}\n${file.content.trim()}`)
     .join('\n\n');
+  const skillsContext = await installedSkillsContext();
 
   return [
     'You are running inside XuanZhi Assistant. The following files are the initialized, persistent profile for this isolated agent workspace.',
@@ -231,6 +462,7 @@ async function buildBootstrapContext() {
     'Do not ask the user to introduce themselves when this context already contains their profile. Do not claim initialization is incomplete.',
     '',
     fileSections,
+    skillsContext ? `\n${skillsContext}` : '',
     '',
     'Answer the next user message normally, using this initialized profile.',
   ].join('\n');
@@ -257,10 +489,14 @@ async function initializeAgentRuntime(body) {
   const profileFiles = [...uniqueFiles.values()];
   const written = await writeWorkspaceFiles(profileFiles);
   const hash = profileHash(profileFiles);
-  const agentId = typeof body.agentId === 'string' && body.agentId.trim()
+  const platformAgentId = typeof body.agentId === 'string' && body.agentId.trim()
     ? body.agentId.trim()
-    : process.env.OPENCLAW_AGENT_ID || 'main';
+    : process.env.XUANZHI_AGENT_ID || undefined;
+  const agentId = process.env.OPENCLAW_AGENT_ID || 'main';
   const sessionKey = `agent:${agentId}:bootstrap`;
+  const platformSessionKey = platformAgentId
+    ? `agent:${platformAgentId}:bootstrap`
+    : sessionKey;
   const prompt = [
     'You are performing XuanZhi Agent runtime initialization.',
     '',
@@ -293,11 +529,14 @@ async function initializeAgentRuntime(body) {
   const initialized = Boolean(runtimeCheck.ok);
   const state = {
     initialized,
-    agentId,
+    agentId: platformAgentId || agentId,
+    platformAgentId,
+    runtimeAgentId: agentId,
     templateId: body.templateId,
     profileHash: hash,
     writtenFiles: written,
-    sessionKey,
+    sessionKey: platformSessionKey,
+    runtimeSessionKey: sessionKey,
     initializedAt: initialized ? new Date().toISOString() : null,
     runtimeCheck,
   };
@@ -306,9 +545,109 @@ async function initializeAgentRuntime(body) {
 }
 
 function resolveOpenClawRunOptions(options = {}) {
-  const agentId = options.agentId || process.env.OPENCLAW_AGENT_ID || 'main';
-  const sessionKey = options.sessionKey || process.env.OPENCLAW_SESSION_KEY || `agent:${agentId}:xuanzhi-sidecar`;
+  const agentId = process.env.OPENCLAW_AGENT_ID || 'main';
+  const sessionKey = options.sessionKey
+    ? translateAgentSessionKey(options.sessionKey, agentId)
+    : process.env.OPENCLAW_SESSION_KEY || `agent:${agentId}:xuanzhi-sidecar`;
   return { agentId, sessionKey };
+}
+
+function openGatewayRequestClient() {
+  return new Promise((resolve, reject) => {
+    if (typeof WebSocket === 'undefined') {
+      reject(new Error('Node WebSocket is not available in this sidecar runtime'));
+      return;
+    }
+
+    const ws = new WebSocket(gatewayUrl);
+    const pending = new Map();
+    let connected = false;
+
+    const requestId = () => `sidecar-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const close = () => {
+      try { ws.close(); } catch {}
+    };
+    const request = (method, params) => new Promise((reqResolve, reqReject) => {
+      const id = requestId();
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reqReject(new Error(`Gateway RPC ${method} timed out`));
+      }, 30_000);
+      pending.set(id, { resolve: reqResolve, reject: reqReject, timer });
+      ws.send(JSON.stringify({ type: 'req', id, method, params }));
+    });
+
+    const connect = async () => {
+      await request('connect', {
+        minProtocol: 3,
+        maxProtocol: 4,
+        client: {
+          id: 'gateway-client',
+          version: '1.0.0',
+          platform: 'node',
+          mode: 'backend',
+        },
+        role: 'operator',
+        scopes: ['operator.read', 'operator.write'],
+        caps: [],
+        commands: [],
+        permissions: {},
+        auth: { token: gatewayToken },
+        locale: 'zh-CN',
+        userAgent: 'xuanzhi-openclaw-sidecar/1.0.0',
+      });
+    };
+
+    ws.addEventListener('open', () => {
+      void connect()
+        .then(() => {
+          connected = true;
+          resolve({ request, close });
+        })
+        .catch((error) => {
+          close();
+          reject(error);
+        });
+    });
+    ws.addEventListener('message', (event) => {
+      void getFrameText(event).then((text) => {
+        if (!text) return;
+        let frame;
+        try {
+          frame = JSON.parse(text);
+        } catch {
+          return;
+        }
+        if (frame.type !== 'res') return;
+        const item = pending.get(frame.id);
+        if (!item) return;
+        clearTimeout(item.timer);
+        pending.delete(frame.id);
+        if (frame.ok) {
+          item.resolve(frame.payload);
+        } else {
+          item.reject(new Error(frame.error?.message || 'Gateway RPC failed'));
+        }
+      });
+    });
+    ws.addEventListener('error', () => {
+      if (!connected) reject(new Error('Gateway WebSocket connection failed'));
+    }, { once: true });
+  });
+}
+
+async function resolveRuntimeRunOptions(options = {}) {
+  const { agentId, sessionKey } = resolveOpenClawRunOptions(options);
+  const client = await openGatewayRequestClient();
+  try {
+    const runtimeAgentId = await ensureGatewayRuntimeAgent(client.request, agentId);
+    return {
+      agentId: runtimeAgentId,
+      sessionKey: translateAgentSessionKey(sessionKey, runtimeAgentId),
+    };
+  } finally {
+    client.close();
+  }
 }
 
 function spawnOpenClawAgent(message, options = {}) {
@@ -349,6 +688,11 @@ function runOpenClawAgent(message, options = {}) {
       resolve({ code, stdout, stderr });
     });
   });
+}
+
+async function runOpenClawAgentForPlatform(message, options = {}) {
+  const runtimeOptions = await resolveRuntimeRunOptions(options).catch(() => resolveOpenClawRunOptions(options));
+  return runOpenClawAgent(message, runtimeOptions);
 }
 
 function extractOpenClawText(stdout) {
@@ -407,6 +751,14 @@ function normalizeChatBody(body) {
     ? requestedSessionKey
     : undefined;
   return { message, agentId, sessionKey };
+}
+
+function assertPlatformAgentAllowed(agentId) {
+  const expected = process.env.XUANZHI_AGENT_ID;
+  if (!expected || !agentId || agentId === expected) {
+    return;
+  }
+  throw new Error(`Agent ${agentId} is not owned by this container`);
 }
 
 function getFrameText(event) {
@@ -541,6 +893,8 @@ async function runGatewayChatStream(message, options, res) {
     throw new Error('Node WebSocket is not available in this sidecar runtime');
   }
 
+  assertPlatformAgentAllowed(options?.agentId);
+  const platformAgentId = options?.agentId || process.env.XUANZHI_AGENT_ID;
   const { agentId, sessionKey: requestedSessionKey } = resolveOpenClawRunOptions(options);
   const requestId = () => `sidecar-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const ws = new WebSocket(gatewayUrl);
@@ -682,15 +1036,18 @@ async function runGatewayChatStream(message, options, res) {
     userAgent: 'xuanzhi-openclaw-sidecar/1.0.0',
   });
 
+  const runtimeAgentId = await ensureGatewayRuntimeAgent(request, platformAgentId);
+  const runtimeSessionKey = translateAgentSessionKey(requestedSessionKey, runtimeAgentId);
+
   const mainSession = await request('sessions.create', {
     key: 'main',
-    agentId,
+    agentId: runtimeAgentId,
     label: 'Xuanzhi sidecar main session',
   });
-  const sessionKey = requestedSessionKey || `agent:${agentId}:xuanzhi-sidecar`;
+  const sessionKey = runtimeSessionKey || `agent:${runtimeAgentId}:xuanzhi-sidecar`;
   const taskSession = await request('sessions.create', {
     key: sessionKey,
-    agentId,
+    agentId: runtimeAgentId,
     label: 'Xuanzhi sidecar chat',
     parentSessionKey: mainSession?.key,
   });
@@ -749,6 +1106,7 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/agent/status') {
     let manifest = null;
+    const modelConfig = await readModelConfig();
     try {
       manifest = JSON.parse(await readFile('/app/agent.json', 'utf8'));
     } catch {
@@ -760,10 +1118,25 @@ async function handle(req, res) {
       sidecarProtocolVersion,
       capabilities: sidecarCapabilities,
       gatewayUrl,
-      modelProvider: process.env.MODEL_PROVIDER ?? 'vllm',
-      model: process.env.MODEL_NAME ?? null,
+      modelProvider: modelConfig.provider,
+      model: modelConfig.model,
+      modelConfig,
       manifest,
     });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/model') {
+    try {
+      const body = await readJson(req);
+      const result = await configureModel(body);
+      sendJson(res, 200, result);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     return;
   }
 
@@ -822,6 +1195,45 @@ async function handle(req, res) {
     return;
   }
 
+  if (req.method === 'GET' && url.pathname === '/agent/skills') {
+    const index = await readSkillIndex();
+    sendJson(res, 200, {
+      ok: true,
+      workspace,
+      skills: index.installed,
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/skills/install') {
+    try {
+      const body = await readJson(req);
+      const result = await installSkill(body);
+      sendJson(res, 201, result);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'PATCH' && url.pathname.startsWith('/agent/skills/')) {
+    try {
+      const body = await readJson(req);
+      const slug = decodeURIComponent(url.pathname.replace('/agent/skills/', ''));
+      const result = await updateSkill({ ...body, slug });
+      sendJson(res, 200, result);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/agent/chat') {
     const body = await readJson(req);
     const { message, agentId, sessionKey } = normalizeChatBody(body);
@@ -831,8 +1243,14 @@ async function handle(req, res) {
       return;
     }
 
+    try {
+      assertPlatformAgentAllowed(agentId);
+    } catch (error) {
+      sendJson(res, 403, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
     const bootstrappedMessage = await withBootstrapContext(message);
-    const result = await runOpenClawAgent(bootstrappedMessage, { agentId, sessionKey });
+    const result = await runOpenClawAgentForPlatform(bootstrappedMessage, { agentId, sessionKey });
     sendJson(res, result.code === 0 ? 200 : 502, {
       ok: result.code === 0,
       runtimeType: 'openclaw',
@@ -851,6 +1269,13 @@ async function handle(req, res) {
 
     if (!message.trim()) {
       sendJson(res, 400, { ok: false, error: 'message is required' });
+      return;
+    }
+
+    try {
+      assertPlatformAgentAllowed(agentId);
+    } catch (error) {
+      sendJson(res, 403, { ok: false, error: error instanceof Error ? error.message : String(error) });
       return;
     }
 
@@ -874,7 +1299,8 @@ async function handle(req, res) {
     }
 
     const bootstrappedMessage = await withBootstrapContext(message);
-    const child = spawnOpenClawAgent(bootstrappedMessage, { agentId, sessionKey });
+    const runtimeOptions = await resolveRuntimeRunOptions({ agentId, sessionKey }).catch(() => resolveOpenClawRunOptions({ agentId, sessionKey }));
+    const child = spawnOpenClawAgent(bootstrappedMessage, runtimeOptions);
     let stdout = '';
     let stderr = '';
     let lastText = '';

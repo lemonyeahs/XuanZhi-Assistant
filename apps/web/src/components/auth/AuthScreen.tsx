@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 
-import { Alert, Button, Checkbox, Input, toast } from '../ui';
+import { Alert, Button, Input, toast } from '../ui';
 import { Icon } from '../ui/icons';
 import { BrandLockup } from '../brand/BrandLockup';
 import { ProductLogo } from './ProductLogo';
@@ -31,6 +31,7 @@ const initialForm = {
 export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onRegister }: AuthScreenProps) {
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [formValues, setFormValues] = useState(initialForm);
+  const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
 
   const switchAuthMode = (nextMode: AuthMode) => {
     if (nextMode === authMode) return;
@@ -80,8 +81,8 @@ export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onR
         <div className="auth-visual">
           <ProductLogo />
           <div className="auth-intro">
-            <h2>玄知 Agent 工作台</h2>
-            <p>登录后进入你的专属 Agent。平台会通过一体机 Runtime 调度模型、文件和任务。</p>
+            <h2>玄知一体机</h2>
+            <p>登录后直接进入自己的 Agent 主会话。</p>
           </div>
         </div>
 
@@ -99,7 +100,7 @@ export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onR
             </span>
             {onCheckGateway ? (
               <Button type="text" className="auth-gateway-retry" onClick={() => void onCheckGateway()}>
-                重新检查
+                检查
               </Button>
             ) : null}
           </div>
@@ -112,14 +113,12 @@ export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onR
             />
           ) : null}
 
-          <ServerConnectionPanel onConnected={onCheckGateway} />
-
           <div className="auth-copy">
-            <h1>{authMode === 'login' ? '用户名登录' : '创建团队用户'}</h1>
+            <h1>{authMode === 'login' ? '进入玄知' : '创建账号'}</h1>
             <p>
               {authMode === 'login'
-                ? '登录页不选择 Agent。进入后只显示当前用户绑定的 Agent，避免团队成员之间串号。'
-                : '注册后会创建个人 Agent 记录，并进入初始化配置流程。'}
+                ? '使用用户名和密码登录，系统会自动打开你的专属 Agent。'
+                : '注册后会创建你的专属 Agent，首次进入时完成配置。'}
             </p>
           </div>
 
@@ -209,10 +208,16 @@ export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onR
             </div>
 
             <div className="auth-options">
-              <Checkbox defaultChecked>{authMode === 'login' ? '由平台切换我的 Agent' : '注册后创建我的 Agent'}</Checkbox>
+              <Button
+                type="text"
+                className="auth-server-toggle"
+                onClick={() => setServerSettingsOpen((current) => !current)}
+              >
+                {serverSettingsOpen ? '收起服务器设置' : '服务器设置'}
+              </Button>
               {authMode === 'login' ? (
                 <Button type="link" className="auth-link">
-                  忘记密码请联系 main 管理员
+                  联系管理员
                 </Button>
               ) : null}
             </div>
@@ -221,6 +226,10 @@ export function AuthScreen({ gatewayState, loading, onCheckGateway, onLogin, onR
               {authMode === 'login' ? '登录并进入工作台' : '注册并进入首次配置'}
             </Button>
           </form>
+
+          {serverSettingsOpen ? (
+            <ServerConnectionPanel onConnected={onCheckGateway} />
+          ) : null}
         </section>
       </section>
     </main>

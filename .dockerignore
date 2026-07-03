@@ -1,5 +1,7 @@
 node_modules
+**/node_modules
 .pnpm-store
+**/.pnpm-store
 dist
 apps/*/dist
 packages/*/dist
@@ -9,4 +11,3 @@ coverage
 apps/api/.env
 apps/api/.openclaw-device.json
 *.log
-

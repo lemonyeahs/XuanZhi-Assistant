@@ -12,6 +12,7 @@ export function createAgentService(store: MemoryStore) {
       profile?: Agent['profile'];
       emoji?: string;
       model?: string;
+      modelConfig?: Agent['modelConfig'];
       workspace?: string;
       gatewayAgentId?: string;
     }) {
@@ -53,6 +54,10 @@ export function createAgentService(store: MemoryStore) {
 
     updateAgentProfile(agentId: string, profile: Agent['profile']) {
       return store.updateAgentProfile(agentId, profile);
+    },
+
+    updateAgentModelConfig(agentId: string, modelConfig: Agent['modelConfig']) {
+      return store.updateAgentModelConfig(agentId, modelConfig);
     },
 
     updateAgentRuntimeInfo(agentId: string, input: {

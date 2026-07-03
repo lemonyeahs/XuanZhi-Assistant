@@ -148,6 +148,51 @@ export function createHostRuntimeService(input: {
       const containers = await hostRuntime.listManagedAgentContainers();
       return containers.filter((container) => !knownNames.has(container.containerName));
     },
+
+    async removeUnboundAgentContainer(containerName: string) {
+      const knownAgent = store.listAgents().find((agent) => agent.containerName === containerName);
+      if (knownAgent) {
+        throw new Error('Container is already bound to an Agent');
+      }
+      const container = await hostRuntime.inspectAgentContainer(containerName);
+      if (!container.exists) {
+        throw new Error('Container not found');
+      }
+      if (container.running) {
+        throw new Error('Stop the container before removing it');
+      }
+      await hostRuntime.removeAgentContainer(containerName);
+      return { ok: true };
+    },
+
+    async bindUnboundAgentContainer(containerName: string, agentId: string) {
+      const agent = requireAgent(agentId);
+      if (agent.containerName) {
+        throw new Error('Target Agent already has a container');
+      }
+      const knownAgent = store.listAgents().find((item) => item.containerName === containerName);
+      if (knownAgent) {
+        throw new Error('Container is already bound to an Agent');
+      }
+      const container = await hostRuntime.inspectAgentContainer(containerName);
+      if (!container.exists) {
+        throw new Error('Container not found');
+      }
+      const template = resolveTemplate(agent);
+      const volumeName = container.mounts?.find((mount) => mount.destination === '/workspace')?.name
+        || container.mounts?.find((mount) => mount.destination === '/workspace')?.source
+        || null;
+      return store.updateAgentRuntimeInfo(agent.id, {
+        runtimeType: 'sidecar',
+        templateId: template.id,
+        hostId: hostRuntime.hostId,
+        containerId: container.containerId ?? null,
+        containerName: container.containerName,
+        volumeName,
+        sidecarInternalUrl: `http://${container.containerName}:${template.sidecarPort}`,
+        sidecarUrl: `http://${container.containerName}:${template.sidecarPort}`,
+      }) ?? agent;
+    },
   };
 }
 

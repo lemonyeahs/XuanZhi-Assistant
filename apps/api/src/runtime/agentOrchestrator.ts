@@ -4,6 +4,7 @@ import type { AppConfig } from '../config/env.js';
 import type { MemoryStore } from '../repositories/memoryStore.js';
 import type { StreamHub } from '../realtime/streamHub.js';
 import type { FileAssetService } from '../services/fileAssetService.js';
+import type { HostRuntimeService } from '../services/hostRuntimeService.js';
 import type { SessionService } from '../services/sessionService.js';
 import { getOpenClawClient } from '../agents/openclawClient.js';
 import { runOpenClawSession } from '../agents/agentRunner.js';
@@ -25,9 +26,10 @@ export function createAgentOrchestrator(input: {
   stream: StreamHub;
   config: AppConfig;
   fileService?: FileAssetService;
+  hostRuntimeService?: HostRuntimeService;
   sessionService?: SessionService;
 }) {
-  const { store, stream, config, fileService, sessionService } = input;
+  const { store, stream, config, fileService, hostRuntimeService, sessionService } = input;
 
   function publishTaskStatus(task: Task, status: Task['status']) {
     const updated = store.updateTaskStatus(task.id, status);
@@ -58,7 +60,33 @@ export function createAgentOrchestrator(input: {
 
   function shouldUseSidecar(task: Task) {
     const agent = resolveAgent(task);
-    return Boolean(agent?.sidecarUrl?.trim() || config.runtime.sidecarUrl?.trim());
+    return Boolean(
+      agent
+      && (
+        agent.sidecarUrl?.trim()
+        || config.runtime.sidecarUrl?.trim()
+        || (
+          config.features.runtimeContainers
+          && !agent.gatewayAgentId
+          && agent.templateId
+          && hostRuntimeService
+        )
+      ),
+    );
+  }
+
+  function shouldUseDedicatedContainer(agent: NonNullable<ReturnType<typeof resolveAgent>>) {
+    return Boolean(
+      config.features.runtimeContainers
+      && !agent.gatewayAgentId
+      && agent.templateId
+      && hostRuntimeService
+      && (agent.containerName || !config.runtime.sidecarUrl?.trim())
+    );
+  }
+
+  function sidecarAgentIdForTask(task: Task, agent: NonNullable<ReturnType<typeof resolveAgent>>) {
+    return agent.gatewayAgentId || agent.id;
   }
 
   function sidecarToolCallsToPlanSteps(toolCalls: MessageToolCall[]): MessagePlanStep[] {
@@ -167,7 +195,7 @@ export function createAgentOrchestrator(input: {
     if (event.type === 'final') {
       assistantContent = event.content || assistantContent;
       planSteps = event.planSteps?.length ? finalizeRuntimePlanSteps(event.planSteps) : finalizeRuntimePlanSteps(planSteps);
-      toolCalls = event.toolCalls?.length ? event.toolCalls : toolCalls;
+      toolCalls = finalizeRuntimeToolCalls(event.toolCalls?.length ? event.toolCalls : toolCalls, 'done');
       updateAssistantMessage(task, messageId, {
         content: assistantContent || 'Agent container completed without returning text.',
         status: 'completed',
@@ -177,6 +205,7 @@ export function createAgentOrchestrator(input: {
     }
 
     if (event.type === 'error') {
+      toolCalls = finalizeRuntimeToolCalls(toolCalls, 'error');
       updateAssistantMessage(task, messageId, {
         content: event.content || event.message || assistantContent,
         status: 'failed',
@@ -199,9 +228,21 @@ export function createAgentOrchestrator(input: {
     ));
   }
 
+  function finalizeRuntimeToolCalls(
+    toolCalls: MessageToolCall[],
+    fallbackStatus: 'done' | 'error',
+  ): MessageToolCall[] {
+    return toolCalls.map((toolCall) => (
+      toolCall.status === 'running'
+        ? { ...toolCall, status: fallbackStatus }
+        : toolCall
+    ));
+  }
+
   function buildRuntimePlanSteps(status: 'pending' | 'running' | 'done' | 'error', text?: string): MessagePlanStep[] {
     return [
-      { id: 'sidecar-dispatch', text: 'Task dispatched to Agent container', status: 'done' },
+      { id: 'sidecar-prepare', text: 'Agent container is prepared', status: 'done' },
+      { id: 'sidecar-start', text: 'Agent container is healthy', status: 'done' },
       {
         id: 'sidecar-runtime',
         text: text || (
@@ -214,6 +255,94 @@ export function createAgentOrchestrator(input: {
         status,
       },
     ];
+  }
+
+  async function ensureAgentRuntimeReady(input: {
+    task: Task;
+    agentId: string;
+    messageId: string;
+    needsDedicatedContainer: boolean;
+  }) {
+    if (!input.needsDedicatedContainer || !hostRuntimeService) {
+      updateAssistantMessage(input.task, input.messageId, {
+        status: 'streaming',
+        planSteps: [
+          { id: 'sidecar-prepare', text: 'Using shared Agent runtime', status: 'done' },
+          { id: 'sidecar-start', text: 'Shared runtime is available', status: 'done' },
+          { id: 'sidecar-runtime', text: 'Waiting for Agent response', status: 'pending' },
+        ],
+      });
+      return resolveAgent(input.task);
+    }
+
+    updateAssistantMessage(input.task, input.messageId, {
+      status: 'streaming',
+      planSteps: [
+        { id: 'sidecar-prepare', text: 'Preparing Agent container and workspace', status: 'running' },
+        { id: 'sidecar-start', text: 'Waiting for Agent container to start', status: 'pending' },
+        { id: 'sidecar-runtime', text: 'Waiting for Agent response', status: 'pending' },
+      ],
+    });
+    publishEvent(input.task, {
+      type: 'runtime.container.preparing',
+      title: 'Preparing Agent container',
+      status: 'running',
+      payload: { agentId: input.agentId },
+    });
+
+    const currentAgent = resolveAgent(input.task);
+    let needsPrepare = !currentAgent?.containerName;
+    if (currentAgent?.containerName) {
+      const status = await hostRuntimeService.inspectAgentContainer(input.agentId).catch(() => ({
+        exists: false,
+        running: false,
+        containerName: currentAgent.containerName ?? '',
+      }));
+      needsPrepare = !status.exists;
+    }
+
+    const prepared = needsPrepare
+      ? await hostRuntimeService.prepareAgentContainer(input.agentId)
+      : currentAgent;
+
+    updateAssistantMessage(input.task, input.messageId, {
+      status: 'streaming',
+      planSteps: [
+        { id: 'sidecar-prepare', text: 'Agent container and workspace are ready', status: 'done' },
+        { id: 'sidecar-start', text: 'Starting Agent container and checking health', status: 'running' },
+        { id: 'sidecar-runtime', text: 'Waiting for Agent response', status: 'pending' },
+      ],
+    });
+    publishEvent(input.task, {
+      type: 'runtime.container.starting',
+      title: 'Starting Agent container',
+      status: 'running',
+      payload: {
+        agentId: input.agentId,
+        containerName: prepared?.containerName,
+      },
+    });
+
+    const started = await hostRuntimeService.startAgentContainer(input.agentId);
+    updateAssistantMessage(input.task, input.messageId, {
+      status: 'streaming',
+      planSteps: [
+        { id: 'sidecar-prepare', text: 'Agent container and workspace are ready', status: 'done' },
+        { id: 'sidecar-start', text: 'Agent container is healthy', status: 'done' },
+        { id: 'sidecar-runtime', text: 'Agent is running model and tools', status: 'running' },
+      ],
+    });
+    publishEvent(input.task, {
+      type: 'runtime.container.ready',
+      title: 'Agent container is ready',
+      status: 'success',
+      payload: {
+        agentId: input.agentId,
+        containerName: started.containerName,
+        sidecarUrl: started.sidecarUrl ?? started.sidecarInternalUrl,
+      },
+    });
+    return started;
   }
 
   function updateAssistantMessage(task: Task, messageId: string, input: {
@@ -302,16 +431,6 @@ export function createAgentOrchestrator(input: {
       throw new Error(`User ${task.userId} has no agent configured`);
     }
 
-    const client = SidecarClient.fromAgent(
-      agent,
-      config.runtime.sidecarUrl,
-      config.runtime.sidecarRequestTimeoutMs,
-    );
-    if (!client) {
-      throw new Error('Agent sidecar URL is not configured');
-    }
-    const sidecarAgentId = agent.gatewayAgentId || 'main';
-
     publishTaskStatus(task, 'running');
     store.updateAgentStatus(agent.id, 'running');
 
@@ -323,8 +442,9 @@ export function createAgentOrchestrator(input: {
       parentMessageId,
       status: 'streaming' as MessageStatus,
       planSteps: [
-        { id: 'sidecar-dispatch', text: 'Task dispatched to Agent container', status: 'running' },
-        { id: 'sidecar-runtime', text: 'Waiting for Agent container response', status: 'pending' },
+        { id: 'sidecar-prepare', text: 'Preparing Agent runtime', status: 'running' },
+        { id: 'sidecar-start', text: 'Waiting for Agent runtime health check', status: 'pending' },
+        { id: 'sidecar-runtime', text: 'Waiting for Agent response', status: 'pending' },
       ],
     });
     stream.broadcast(task.id, { type: 'message.created', data: assistantMessage });
@@ -340,11 +460,28 @@ export function createAgentOrchestrator(input: {
     });
 
     try {
+      const readyAgent = await ensureAgentRuntimeReady({
+        task,
+        agentId: agent.id,
+        messageId: assistantMessage.id,
+        needsDedicatedContainer: shouldUseDedicatedContainer(agent),
+      }) ?? agent;
+      const client = SidecarClient.fromAgent(
+        readyAgent,
+        config.runtime.sidecarUrl,
+        config.runtime.sidecarRequestTimeoutMs,
+      );
+      if (!client) {
+        throw new Error('Agent sidecar URL is not configured');
+      }
+      const sidecarAgentId = sidecarAgentIdForTask(task, readyAgent);
+
       void client.status(1_500).then((status) => {
         updateAssistantMessage(task, assistantMessage.id, {
           status: 'streaming',
           planSteps: [
-            { id: 'sidecar-dispatch', text: 'Task dispatched to Agent container', status: 'done' },
+            { id: 'sidecar-prepare', text: 'Agent container and workspace are ready', status: 'done' },
+            { id: 'sidecar-start', text: 'Agent runtime health confirmed', status: 'done' },
             { id: 'sidecar-runtime', text: 'Agent container is running model and tools', status: 'running' },
           ],
         });
@@ -366,7 +503,7 @@ export function createAgentOrchestrator(input: {
           sessionKey: task.sessionKey,
           agentId: sidecarAgentId,
           userId: task.userId,
-          model: agent.model ?? config.modelProvider.model,
+          model: readyAgent.model ?? config.modelProvider.model,
         },
         (event) => {
           const next = applyRuntimeEvent({
@@ -404,7 +541,8 @@ export function createAgentOrchestrator(input: {
         content: message,
         status: 'failed',
         planSteps: [
-          { id: 'sidecar-dispatch', text: 'Task dispatched to Agent container', status: 'done' },
+          { id: 'sidecar-prepare', text: 'Agent runtime preparation completed', status: 'done' },
+          { id: 'sidecar-start', text: 'Agent runtime health check completed', status: 'done' },
           { id: 'sidecar-runtime', text: 'Agent container execution failed', status: 'error' },
         ],
       });

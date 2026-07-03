@@ -49,7 +49,7 @@ function hasDockerSocket() {
   return process.platform !== 'win32' && existsSync('/var/run/docker.sock');
 }
 
-function dockerSocketRequest<T>(method: 'GET' | 'POST', path: string, body?: unknown) {
+function dockerSocketRequest<T>(method: 'DELETE' | 'GET' | 'POST', path: string, body?: unknown) {
   return new Promise<T>((resolve, reject) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
     const request = http.request({
@@ -265,6 +265,27 @@ export class LocalDockerHostRuntime implements HostRuntime {
       return;
     }
     await docker(['stop', containerName]);
+  }
+
+  async removeAgentContainer(containerName: string) {
+    assertManagedContainer(containerName);
+    const inspected = await this.inspectAgentContainer(containerName);
+    if (!inspected.exists) {
+      return;
+    }
+    if (inspected.running) {
+      throw new Error(`Refusing to remove running container: ${containerName}`);
+    }
+    if (hasDockerSocket()) {
+      await dockerSocketRequest('POST', `/containers/${encodeURIComponent(containerName)}/stop`).catch((error) => {
+        if (!/not running|status 304/i.test(error instanceof Error ? error.message : String(error))) {
+          throw error;
+        }
+      });
+      await dockerSocketRequest('DELETE', `/containers/${encodeURIComponent(containerName)}`);
+      return;
+    }
+    await docker(['rm', containerName]);
   }
 
   async inspectAgentContainer(containerName: string): Promise<ContainerStatus> {

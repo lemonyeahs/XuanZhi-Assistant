@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { Agent, AgentRuntimeType, AgentStatus, Task } from '@xuanzhi/shared/protocol';
+import type { Agent, AgentRuntimeType, AgentStatus, ModelProviderPreset, Task } from '@xuanzhi/shared/protocol';
 
 import type { AppDependencies } from '../app/dependencies.js';
 import { getOpenClawClient } from '../agents/openclawClient.js';
@@ -66,11 +66,23 @@ function taskFromMainSession(agent: Agent, sessionKey: string, label: string): T
 }
 
 function taskFromSidecarMain(agent: Agent): Task {
-  return taskFromMainSession(agent, `agent:${agent.gatewayAgentId || 'main'}:main`, `${agentDisplayName(agent)} 的主对话`);
+  return taskFromMainSession(agent, `agent:${agent.gatewayAgentId || agent.id}:main`, `${agentDisplayName(agent)} 的主对话`);
+}
+
+function taskBelongsToAgent(task: Task | undefined, agent: Agent) {
+  return Boolean(task && task.userId === agent.userId && task.agentId === agent.id);
 }
 
 function isSidecarAgent(agent: Agent, dependencies: AppDependencies) {
-  return Boolean(agent.sidecarUrl?.trim() || dependencies.config.runtime.sidecarUrl?.trim());
+  return Boolean(
+    agent.sidecarUrl?.trim()
+    || dependencies.config.runtime.sidecarUrl?.trim()
+    || (
+      dependencies.config.features.runtimeContainers
+      && !agent.gatewayAgentId
+      && agent.templateId
+    ),
+  );
 }
 
 async function ensureMainSession(agent: Agent) {
@@ -204,6 +216,150 @@ function normalizeOptionalString(value: unknown) {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+function normalizeRequiredString(value: unknown, field: string) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error(`${field} is required`);
+  }
+  return value.trim();
+}
+
+function publicModelConfig(agent: Agent, dependencies: AppDependencies) {
+  return agent.modelConfig ?? {
+    provider: dependencies.config.modelProvider.type,
+    baseUrl: dependencies.config.modelProvider.baseUrl,
+    model: agent.model || dependencies.config.modelProvider.model,
+    apiKeyConfigured: false,
+    updatedAt: agent.updatedAt,
+  };
+}
+
+function defaultModelConfig(dependencies: AppDependencies) {
+  return {
+    provider: dependencies.config.modelProvider.type,
+    baseUrl: dependencies.config.modelProvider.baseUrl,
+    model: dependencies.config.modelProvider.model,
+    apiKeyConfigured: false,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function modelProviderPresets(local: ModelProviderPreset): ModelProviderPreset[] {
+  return [
+    local,
+    {
+      key: 'openai',
+      name: 'OpenAI',
+      provider: 'openai-compatible',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4.1',
+      description: '填写 OpenAI API Key 后可用，适合通用对话、工具调用和复杂推理。',
+      requiresApiKey: true,
+      category: 'cloud',
+    },
+    {
+      key: 'deepseek',
+      name: 'DeepSeek',
+      provider: 'openai-compatible',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      description: 'OpenAI-compatible 接口，填写 API Key 后可作为轻量通用模型接入。',
+      requiresApiKey: true,
+      category: 'cloud',
+    },
+    {
+      key: 'siliconflow',
+      name: 'SiliconFlow',
+      provider: 'openai-compatible',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      model: 'Qwen/Qwen3-32B',
+      description: '可接入多种开源模型，适合后续按预算和速度切换。',
+      requiresApiKey: true,
+      category: 'cloud',
+    },
+    {
+      key: 'custom',
+      name: 'Custom',
+      provider: 'openai-compatible',
+      baseUrl: '',
+      model: '',
+      description: '填入任意 OpenAI-compatible 服务的 Base URL、模型名和 API Key。',
+      requiresApiKey: false,
+      category: 'custom',
+    },
+  ];
+}
+
+async function probeOpenAiCompatibleModels(baseUrl: string) {
+  const url = `${baseUrl.replace(/\/+$/, '')}/models`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) {
+      return { available: false, reason: `HTTP ${response.status}` };
+    }
+    const payload = await response.json().catch(() => ({})) as { data?: Array<{ id?: string }> };
+    const modelIds = Array.isArray(payload.data)
+      ? payload.data.map((item) => item.id).filter((id): id is string => Boolean(id))
+      : [];
+    return { available: true, modelIds };
+  } catch (error) {
+    return {
+      available: false,
+      reason: error instanceof Error && error.name === 'AbortError'
+        ? '探测超时'
+        : error instanceof Error
+          ? error.message
+          : String(error),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function discoverLocalModelPreset(dependencies: AppDependencies): Promise<ModelProviderPreset> {
+  const configured = dependencies.config.modelProvider;
+  const baseUrl = configured.baseUrl.replace(/\/+$/, '');
+  const probe = await probeOpenAiCompatibleModels(baseUrl);
+  const modelIds = probe.modelIds ?? [];
+  const model = modelIds[0] || configured.model;
+  return {
+    key: 'local-vllm',
+    name: '本地 vLLM',
+    provider: configured.type,
+    baseUrl,
+    model,
+    description: probe.available
+      ? '已检测到本地 OpenAI-compatible 模型服务，可直接选择。'
+      : '未检测到本地 vLLM 服务；如果一体机已启动模型容器，请检查 Base URL 和网络。',
+    requiresApiKey: false,
+    category: 'local',
+    available: probe.available,
+    reason: probe.available ? undefined : probe.reason,
+    modelIds,
+  };
+}
+
+async function ensureAgentSidecarClient(agent: Agent, dependencies: AppDependencies) {
+  let workingAgent = agent;
+  if (dependencies.config.features.runtimeContainers && !workingAgent.containerName) {
+    workingAgent = await dependencies.services.hostRuntime.prepareAgentContainer(workingAgent.id);
+  }
+  if (dependencies.config.features.runtimeContainers && workingAgent.containerName) {
+    const status = await dependencies.services.hostRuntime.inspectAgentContainer(workingAgent.id);
+    if (!status.running) {
+      workingAgent = await dependencies.services.hostRuntime.startAgentContainer(workingAgent.id);
+    }
+  }
+  const sidecarUrl = workingAgent.sidecarUrl?.trim()
+    || workingAgent.sidecarInternalUrl?.trim()
+    || dependencies.config.runtime.sidecarUrl?.trim();
+  if (!sidecarUrl) {
+    throw new Error('Agent sidecar is not configured');
+  }
+  return new SidecarClient(sidecarUrl, dependencies.config.runtime.sidecarRequestTimeoutMs);
+}
+
 async function readProfileFiles(agent: Agent) {
   if (!agent.gatewayAgentId) {
     return PROFILE_FILE_NAMES.map((name) => ({ name, content: '', available: false }));
@@ -304,6 +460,18 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
     const auth = requireUserAuth(request, reply, dependencies);
     if (!auth) return;
     return dependencies.services.hostRuntime.listTemplates();
+  });
+
+  app.get('/api/models/options', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    const local = await discoverLocalModelPreset(dependencies);
+    return {
+      defaultConfig: defaultModelConfig(dependencies),
+      local,
+      presets: modelProviderPresets(local),
+      updatedAt: new Date().toISOString(),
+    };
   });
 
   app.get('/api/agents/:agentId', async (request, reply) => {
@@ -516,6 +684,63 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
     return updated;
   });
 
+  app.get('/api/agents/:agentId/model', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    const { agentId } = request.params as { agentId: string };
+    const agent = dependencies.services.agents.getAgent(agentId);
+    if (!assertAgentAccess(agent, auth.user.id, auth.user.role === 'admin')) {
+      return reply.status(404).send({ message: 'Agent not found' });
+    }
+    return publicModelConfig(agent!, dependencies);
+  });
+
+  app.patch('/api/agents/:agentId/model', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    const { agentId } = request.params as { agentId: string };
+    const body = request.body as {
+      provider?: unknown;
+      baseUrl?: unknown;
+      model?: unknown;
+      apiKey?: unknown;
+    };
+    const agent = dependencies.services.agents.getAgent(agentId);
+    if (!assertAgentAccess(agent, auth.user.id, auth.user.role === 'admin')) {
+      return reply.status(404).send({ message: 'Agent not found' });
+    }
+
+    let provider: string;
+    let baseUrl: string;
+    let model: string;
+    try {
+      provider = normalizeRequiredString(body.provider, 'provider');
+      baseUrl = normalizeRequiredString(body.baseUrl, 'baseUrl').replace(/\/+$/, '');
+      model = normalizeRequiredString(body.model, 'model');
+    } catch (error) {
+      return reply.status(400).send({ message: error instanceof Error ? error.message : String(error) });
+    }
+    const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : undefined;
+
+    try {
+      const client = await ensureAgentSidecarClient(agent!, dependencies);
+      const runtimeConfig = await client.configureModel({ provider, baseUrl, model, apiKey });
+      const updated = dependencies.services.agents.updateAgentModelConfig(agentId, {
+        provider,
+        baseUrl,
+        model,
+        apiKeyConfigured: runtimeConfig.apiKeyConfigured,
+        updatedAt: new Date().toISOString(),
+      });
+      return updated?.modelConfig ?? publicModelConfig(agent!, dependencies);
+    } catch (error) {
+      return reply.status(502).send({
+        message: '模型配置保存失败',
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
   app.post('/api/agents/:agentId/initialize', async (request, reply) => {
     const auth = requireUserAuth(request, reply, dependencies);
     if (!auth) return;
@@ -661,7 +886,7 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
     const expectedSessionKey = `agent:${gatewayAgent.gatewayAgentId}:main`;
     const expectedTaskId = taskIdFromSessionKey(expectedSessionKey);
     const existingTask = dependencies.store.tasks.get(expectedTaskId);
-    if (existingTask) {
+    if (taskBelongsToAgent(existingTask, gatewayAgent)) {
       return existingTask;
     }
 
@@ -684,7 +909,7 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
     }
 
     if (isSidecarAgent(agent, dependencies)) {
-      const title = body.title?.trim() || 'æ–°å¯¹è¯';
+      const title = body.title?.trim() || '新对话';
       const task = dependencies.services.tasks.createTask({
         userId: agent.userId,
         agentId: agent.id,
@@ -692,7 +917,7 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
         userInput: title,
         intent: 'general',
       });
-      dependencies.store.updateTaskSessionKey(task.id, `agent:${agent.gatewayAgentId || 'main'}:task:${task.id}`);
+      dependencies.store.updateTaskSessionKey(task.id, `agent:${agent.gatewayAgentId || agent.id}:task:${task.id}`);
       return dependencies.services.tasks.updateStatus(task.id, 'completed', agent.userId) ?? task;
     }
 

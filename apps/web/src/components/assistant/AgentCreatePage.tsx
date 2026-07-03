@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 
 import { Button, Text, toast } from '../ui';
 import { Icon } from '../ui/icons';
 import * as agentApi from '../../services/agentApi';
 import type { Agent, AgentTemplate, XuanzhiAgentProfile } from '../../types/protocol';
+import { ModelSelector, type EditableModelConfig } from './ModelSelector';
 
 type AgentCreatePageProps = {
   currentUserId: string;
@@ -13,7 +14,7 @@ type AgentCreatePageProps = {
   onCancel: () => void;
 };
 
-const STEPS = ['选择 Agent', '身份信息', '偏好设置', '命名确认', '初始化'] as const;
+const STEPS = ['选择 Agent', '模型配置', '身份信息', '偏好设置', '命名确认', '初始化'] as const;
 
 const ROLE_OPTIONS = [
   '密码学研究员',
@@ -115,9 +116,15 @@ export function AgentCreatePage({
   const [profile, setProfile] = useState<XuanzhiAgentProfile>(() => createDefaultProfile(isAdmin, existingAgent));
   const [templates, setTemplates] = useState<AgentTemplate[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState(existingAgent?.templateId ?? 'openclaw-standard');
+  const [modelDraft, setModelDraft] = useState<EditableModelConfig>(() => ({
+    provider: existingAgent?.modelConfig?.provider ?? 'openai-compatible',
+    baseUrl: existingAgent?.modelConfig?.baseUrl ?? '',
+    model: existingAgent?.modelConfig?.model ?? '',
+    apiKey: '',
+  }));
   const [templatesLoading, setTemplatesLoading] = useState(true);
   const [initializing, setInitializing] = useState(false);
-  const [initPhase, setInitPhase] = useState<'idle' | 'saving' | 'container' | 'health' | 'ready' | 'failed'>('idle');
+  const [initPhase, setInitPhase] = useState<'idle' | 'saving' | 'container' | 'model' | 'health' | 'ready' | 'failed'>('idle');
   const [initError, setInitError] = useState<string>();
 
   const workspaceName = existingAgent?.volumeName || existingAgent?.workspace || '初始化时分配独立 volume';
@@ -161,14 +168,15 @@ export function AgentCreatePage({
 
   const canNext = useMemo(() => {
     if (step === 0) return Boolean(selectedTemplateId);
-    if (step === 1) {
+    if (step === 1) return Boolean(modelDraft.provider.trim() && modelDraft.baseUrl.trim() && modelDraft.model.trim());
+    if (step === 2) {
       return profile.identity.displayName.trim().length > 0 && profile.identity.role.trim().length > 0;
     }
-    if (step === 3) {
+    if (step === 4) {
       return profile.agentName.trim().length > 0;
     }
     return true;
-  }, [profile, selectedTemplateId, step]);
+  }, [modelDraft, profile, selectedTemplateId, step]);
 
   const findTargetAgent = async () => {
     if (existingAgent) return existingAgent;
@@ -187,7 +195,7 @@ export function AgentCreatePage({
   const initializeAgent = async () => {
     setInitializing(true);
     setInitError(undefined);
-    setStep(4);
+    setStep(5);
     try {
       setInitPhase('saving');
       const targetAgent = await findTargetAgent();
@@ -199,6 +207,14 @@ export function AgentCreatePage({
       const result = await agentApi.initializeAgent(targetAgent.id, {
         templateId: selectedTemplateId,
         profile: normalizeProfile(profile, isAdmin),
+      });
+
+      setInitPhase('model');
+      await agentApi.updateAgentModelConfig(result.agent.id, {
+        provider: modelDraft.provider,
+        baseUrl: modelDraft.baseUrl,
+        model: modelDraft.model,
+        apiKey: modelDraft.apiKey.trim() || undefined,
       });
 
       setInitPhase(result.provisioning.status === 'shared-sidecar' ? 'ready' : 'health');
@@ -222,7 +238,7 @@ export function AgentCreatePage({
         <header className="agent-wizard-header">
           <h1>{isInitialSetup ? '初始化你的专属 Agent' : '编辑 Agent 信息'}</h1>
           <Text type="secondary">
-            先选择 Agent 模板，再写入身份和偏好。平台会为它准备独立运行空间，确认可用后进入聊天。
+            先选择 Agent 模板和模型，再写入身份与偏好。平台会为它准备独立运行空间，确认可用后进入聊天。
           </Text>
         </header>
 
@@ -278,6 +294,16 @@ export function AgentCreatePage({
           ) : null}
 
           {step === 1 ? (
+            <div className="agent-wizard-form">
+              <div className="wizard-section">
+                <Text strong>选择模型</Text>
+                <Text type="secondary">这里会检测平台配置的本地 vLLM；如果没有检测到，也可以选择云厂商或自定义 OpenAI-compatible 服务。</Text>
+              </div>
+              <ModelSelector value={modelDraft} currentConfig={existingAgent?.modelConfig ?? undefined} onChange={setModelDraft} compact />
+            </div>
+          ) : null}
+
+          {step === 2 ? (
             <div className="agent-wizard-form">
               <div className="wizard-field-row">
                 <label className="wizard-field">
@@ -353,7 +379,7 @@ export function AgentCreatePage({
             </div>
           ) : null}
 
-          {step === 2 ? (
+          {step === 3 ? (
             <div className="agent-wizard-form">
               <div className="wizard-section">
                 <Text strong>回复风格</Text>
@@ -408,7 +434,7 @@ export function AgentCreatePage({
             </div>
           ) : null}
 
-          {step === 3 ? (
+          {step === 4 ? (
             <div className="agent-wizard-form">
               <label className="wizard-field">
                 <span className="wizard-label">助手名称 *</span>
@@ -424,6 +450,10 @@ export function AgentCreatePage({
                 <div className="wizard-summary-group">
                   <Text strong>即将初始化</Text>
                   <div className="wizard-summary-grid">
+                    <div className="wizard-summary-item">
+                      <span className="wizard-summary-label">模型</span>
+                      <span>{modelDraft.model || '-'}</span>
+                    </div>
                     <div className="wizard-summary-item">
                       <span className="wizard-summary-label">模板</span>
                       <span>{selectedTemplate?.name || selectedTemplateId}</span>
@@ -446,7 +476,7 @@ export function AgentCreatePage({
             </div>
           ) : null}
 
-          {step === 4 ? (
+          {step === 5 ? (
             <div className="agent-wizard-form">
               <div className={`agent-init-panel is-${initPhase}`} aria-live="polite">
                 <span className="agent-init-icon">
@@ -465,6 +495,8 @@ export function AgentCreatePage({
                       ? '正在写入身份、偏好和模板选择。'
                       : initPhase === 'container'
                         ? '正在创建独立容器和持久化工作区。'
+                        : initPhase === 'model'
+                          ? '正在把选择的模型配置写入当前 Agent 容器。'
                         : initPhase === 'health'
                           ? '容器已启动，正在等待 OpenClaw 能力就绪。'
                           : initPhase === 'ready'
@@ -481,7 +513,7 @@ export function AgentCreatePage({
 
         <footer className="agent-wizard-footer">
           <div>
-            {step > 0 && step < 4 ? (
+            {step > 0 && step < 5 ? (
               <Button onClick={() => setStep((current) => current - 1)}>
                 上一步
               </Button>
@@ -489,11 +521,11 @@ export function AgentCreatePage({
           </div>
           <div className="wizard-footer-right">
             {step === 0 && !isInitialSetup ? <Button onClick={onCancel}>取消</Button> : null}
-            {step < 3 ? (
+            {step < 4 ? (
               <Button type="primary" disabled={!canNext || templatesLoading} onClick={() => setStep((current) => current + 1)}>
                 下一步
               </Button>
-            ) : step === 3 ? (
+            ) : step === 4 ? (
               <Button type="primary" loading={initializing} disabled={!profile.agentName.trim()} onClick={initializeAgent}>
                 创建 Agent 并进入聊天
               </Button>
@@ -508,3 +540,4 @@ export function AgentCreatePage({
     </section>
   );
 }
+

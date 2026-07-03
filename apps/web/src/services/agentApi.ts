@@ -1,5 +1,30 @@
 import { authFetch } from './apiClient';
-import type { Agent, AgentTemplate, Task, XuanzhiAgentProfile } from '../types/protocol';
+import type { Agent, AgentModelConfig, AgentTemplate, ModelOptionsResponse, Task, XuanzhiAgentProfile } from '../types/protocol';
+
+export type SkillCatalogItem = {
+  slug: string;
+  name: string;
+  version: string;
+  category: string;
+  summary: string;
+  description: string;
+  tags: string[];
+  riskLevel: 'low' | 'medium' | 'high';
+  allowedRoles: Array<'user' | 'admin'>;
+  markdownOverview?: string;
+  markdownSections?: Array<{ title: string; content: string }>;
+};
+
+export type InstalledAgentSkill = {
+  slug: string;
+  name: string;
+  version: string;
+  category?: string;
+  summary?: string;
+  enabled?: boolean;
+  installedAt?: string;
+  updatedAt?: string;
+};
 
 export type OpenClawProfileFile = {
   name: string;
@@ -53,6 +78,26 @@ export function updateAgentProfile(agentId: string, profile: XuanzhiAgentProfile
   });
 }
 
+export function getAgentModelConfig(agentId: string) {
+  return authFetch<AgentModelConfig>(`/api/agents/${agentId}/model`);
+}
+
+export function getModelOptions() {
+  return authFetch<ModelOptionsResponse>('/api/models/options');
+}
+
+export function updateAgentModelConfig(agentId: string, input: {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+}) {
+  return authFetch<AgentModelConfig>(`/api/agents/${agentId}/model`, {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
 export function initializeAgent(agentId: string, input: {
   templateId: string;
   profile: XuanzhiAgentProfile;
@@ -93,4 +138,36 @@ export function createConversation(agentId: string, title = '新对话') {
     method: 'POST',
     body: JSON.stringify({ title }),
   });
+}
+export function listSkillCatalog(query = '') {
+  const suffix = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  return authFetch<{ results: SkillCatalogItem[]; bins: string[] }>(`/api/skills/catalog${suffix}`);
+}
+
+export function getSkillCatalogItem(slug: string) {
+  return authFetch<SkillCatalogItem>(`/api/skills/catalog/${encodeURIComponent(slug)}`);
+}
+
+export function listAgentSkills(agentId: string) {
+  return authFetch<{ ok: boolean; skills: InstalledAgentSkill[] }>(`/api/agents/${agentId}/skills`);
+}
+
+export function installAgentSkill(agentId: string, slug: string) {
+  return authFetch<{ ok: boolean; installed: InstalledAgentSkill; skills: InstalledAgentSkill[] }>(
+    `/api/agents/${agentId}/skills/install`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ slug }),
+    },
+  );
+}
+
+export function updateAgentSkill(agentId: string, slug: string, enabled: boolean) {
+  return authFetch<{ ok: boolean; skill: InstalledAgentSkill }>(
+    `/api/agents/${agentId}/skills/${encodeURIComponent(slug)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    },
+  );
 }

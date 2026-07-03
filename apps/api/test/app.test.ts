@@ -392,6 +392,7 @@ class FakeHostRuntime implements HostRuntime {
   readonly created: AgentContainerSpec[] = [];
   readonly started: string[] = [];
   readonly stopped: string[] = [];
+  readonly knownContainers = new Set<string>();
   failCreate = false;
 
   async ensureNetwork(networkName: string) {
@@ -405,6 +406,7 @@ class FakeHostRuntime implements HostRuntime {
     this.created.push(input);
     const suffix = input.agent.id.replace(/[^a-zA-Z0-9_.-]+/g, '-').slice(0, 48);
     const containerName = `xuanzhi-agent-${suffix}`;
+    this.knownContainers.add(containerName);
     return {
       hostId: this.hostId,
       containerId: `container-${input.agent.id}`,
@@ -415,6 +417,7 @@ class FakeHostRuntime implements HostRuntime {
   }
 
   async startAgentContainer(containerName: string) {
+    this.knownContainers.add(containerName);
     this.started.push(containerName);
   }
 
@@ -423,6 +426,13 @@ class FakeHostRuntime implements HostRuntime {
   }
 
   async inspectAgentContainer(containerName: string): Promise<ContainerStatus> {
+    if (!this.knownContainers.has(containerName)) {
+      return {
+        exists: false,
+        running: false,
+        containerName,
+      };
+    }
     return {
       exists: true,
       running: this.started.includes(containerName),
@@ -616,12 +626,17 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
   });
 
   it('marks sidecar runtime messages and plan steps completed after final stream events', async () => {
-    globalThis.fetch = vi.fn(async (input) => {
+    let chatRequestBody: { agentId?: string; sessionKey?: string } | undefined;
+    globalThis.fetch = vi.fn(async (input, init) => {
       const url = String(input);
       if (url.endsWith('/agent/status')) {
         return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
       }
       if (url.endsWith('/agent/chat/stream')) {
+        chatRequestBody = JSON.parse(String(init?.body ?? '{}')) as {
+          agentId?: string;
+          sessionKey?: string;
+        };
         const stream = new ReadableStream({
           start(controller) {
             const encoder = new TextEncoder();
@@ -676,7 +691,13 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
 
     try {
       const userA = await login(sidecarApp, 'alice');
-      const task = await createTask(sidecarApp, userA.token, 'Sidecar final should stop spinner');
+      const mainResponse = await sidecarApp.inject({
+        method: 'POST',
+        url: `/api/agents/${userA.agent?.id}/main-task`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+      expect(mainResponse.statusCode).toBe(200);
+      const task = mainResponse.json<Task>();
 
       await sendUserMessage(sidecarApp, userA.token, task.id, task.userInput);
 
@@ -701,8 +722,173 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
         status: 'completed',
       });
       expect(assistantMessage?.planSteps?.every((step) => step.status !== 'running' && step.status !== 'pending')).toBe(true);
+      expect(chatRequestBody).toMatchObject({
+        agentId: userA.agent?.id,
+        sessionKey: `agent:${userA.agent?.id}:main`,
+      });
     } finally {
       await sidecarApp.close();
+    }
+  });
+
+  it('routes an agent with a bound dedicated container to its own sidecar instead of the shared sidecar', async () => {
+    const requests: Array<{ url: string; body?: { agentId?: string; sessionKey?: string } }> = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      requests.push({
+        url,
+        body: init?.body ? JSON.parse(String(init.body)) as { agentId?: string; sessionKey?: string } : undefined,
+      });
+      if (url.endsWith('/agent/status')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      if (url.endsWith('/agent/chat/stream')) {
+        const stream = new ReadableStream({
+          start(controller) {
+            const encoder = new TextEncoder();
+            controller.enqueue(encoder.encode('{"type":"final","ok":true,"runtimeType":"openclaw","content":"dedicated ok","exitCode":0}\n'));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const fakeHostRuntime = new FakeHostRuntime();
+    const sidecarApp = buildApp(testAppConfig({
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://shared-sidecar.local',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: true,
+        startProvisionedContainers: true,
+      },
+    }), {
+      hostRuntime: fakeHostRuntime,
+    });
+    await sidecarApp.ready();
+
+    try {
+      const registered = await sidecarApp.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: {
+          username: 'dedicated-route-user',
+          name: 'Dedicated Route User',
+          password: 'dev-password',
+        },
+      });
+      const user = registered.json<LoginResponse>();
+      const mainResponse = await sidecarApp.inject({
+        method: 'POST',
+        url: `/api/agents/${user.agent?.id}/main-task`,
+        headers: { authorization: `Bearer ${user.token}` },
+      });
+      const task = mainResponse.json<Task>();
+      await sendUserMessage(sidecarApp, user.token, task.id, 'use my own container');
+
+      await waitForCondition(async () => {
+        const response = await sidecarApp.inject({
+          method: 'GET',
+          url: `/api/tasks/${task.id}`,
+          headers: { authorization: `Bearer ${user.token}` },
+        });
+        expect(response.json<Task>().status).toBe('completed');
+      });
+
+      const chatRequest = requests.find((request) => request.url.endsWith('/agent/chat/stream'));
+      expect(chatRequest?.url).toBe(`${user.agent?.sidecarUrl}/agent/chat/stream`);
+      expect(chatRequest?.url).not.toContain('shared-sidecar.local');
+      expect(chatRequest?.body).toMatchObject({
+        agentId: user.agent?.id,
+        sessionKey: `agent:${user.agent?.id}:main`,
+      });
+    } finally {
+      await sidecarApp.close();
+    }
+  });
+
+  it('prepares and starts a dedicated container on first chat when no shared sidecar is configured', async () => {
+    let chatUrl = '';
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      if (url.endsWith('/agent/status')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      if (url.endsWith('/agent/chat/stream')) {
+        chatUrl = url;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { agentId?: string; sessionKey?: string };
+        const stream = new ReadableStream({
+          start(controller) {
+            const encoder = new TextEncoder();
+            controller.enqueue(encoder.encode(JSON.stringify({
+              type: 'final',
+              ok: true,
+              runtimeType: 'openclaw',
+              content: `started ${body.agentId}`,
+              exitCode: 0,
+            }) + '\n'));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const fakeHostRuntime = new FakeHostRuntime();
+    const provisionApp = buildApp(testAppConfig({
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: undefined,
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: true,
+      },
+    }), {
+      hostRuntime: fakeHostRuntime,
+    });
+    await provisionApp.ready();
+
+    try {
+      const registered = await provisionApp.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: {
+          username: 'lazy-container-user',
+          name: 'Lazy Container User',
+          password: 'dev-password',
+        },
+      });
+      const user = registered.json<LoginResponse>();
+      expect(user.agent?.containerName).toBeNull();
+
+      const mainResponse = await provisionApp.inject({
+        method: 'POST',
+        url: `/api/agents/${user.agent?.id}/main-task`,
+        headers: { authorization: `Bearer ${user.token}` },
+      });
+      const task = mainResponse.json<Task>();
+      await sendUserMessage(provisionApp, user.token, task.id, 'start on demand');
+
+      await waitForCondition(async () => {
+        const response = await provisionApp.inject({
+          method: 'GET',
+          url: `/api/tasks/${task.id}`,
+          headers: { authorization: `Bearer ${user.token}` },
+        });
+        expect(response.json<Task>().status).toBe('completed');
+      });
+
+      expect(fakeHostRuntime.created).toHaveLength(1);
+      expect(fakeHostRuntime.started).toHaveLength(1);
+      expect(chatUrl).toContain(fakeHostRuntime.started[0]!);
+    } finally {
+      await provisionApp.close();
     }
   });
 
@@ -1062,6 +1248,64 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     });
 
     expect(forbiddenDetail.statusCode).toBe(404);
+  });
+
+  it('keeps sidecar main tasks isolated for users without gateway agent ids', async () => {
+    const sidecarApp = buildApp(testAppConfig({
+      features: {
+        pwa: false,
+        desktopShell: false,
+        runtimeContainers: false,
+      },
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://sidecar.local',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: true,
+      },
+    }));
+    await sidecarApp.ready();
+
+    try {
+      const userA = await login(sidecarApp, 'alice');
+      const userB = await login(sidecarApp, 'bob');
+      expect(userA.agent?.gatewayAgentId).toBeFalsy();
+      expect(userB.agent?.gatewayAgentId).toBeFalsy();
+
+      const mainAResponse = await sidecarApp.inject({
+        method: 'POST',
+        url: `/api/agents/${userA.agent?.id}/main-task`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+      const mainBResponse = await sidecarApp.inject({
+        method: 'POST',
+        url: `/api/agents/${userB.agent?.id}/main-task`,
+        headers: { authorization: `Bearer ${userB.token}` },
+      });
+
+      expect(mainAResponse.statusCode).toBe(200);
+      expect(mainBResponse.statusCode).toBe(200);
+      const mainA = mainAResponse.json<Task>();
+      const mainB = mainBResponse.json<Task>();
+
+      expect(mainA.id).not.toBe(mainB.id);
+      expect(mainA.userId).toBe(userA.user.id);
+      expect(mainB.userId).toBe(userB.user.id);
+      expect(mainA.agentId).toBe(userA.agent?.id);
+      expect(mainB.agentId).toBe(userB.agent?.id);
+      expect(mainA.sessionKey).toBe(`agent:${userA.agent?.id}:main`);
+      expect(mainB.sessionKey).toBe(`agent:${userB.agent?.id}:main`);
+
+      const forbiddenDetail = await sidecarApp.inject({
+        method: 'GET',
+        url: `/api/tasks/${mainA.id}`,
+        headers: { authorization: `Bearer ${userB.token}` },
+      });
+      expect(forbiddenDetail.statusCode).toBe(404);
+    } finally {
+      await sidecarApp.close();
+    }
   });
 
   it('keeps user agent lists isolated between accounts', async () => {
@@ -2232,6 +2476,246 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
 
     expect(rejectedMainTask.statusCode).toBe(404);
     expect(rejectedConversation.statusCode).toBe(404);
+  });
+
+  it('serves the preset skill catalog without the global OpenClaw skill gateway', async () => {
+    const userA = await login(app, 'alice');
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/skills/catalog',
+      headers: { authorization: `Bearer ${userA.token}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json<{ results: Array<{ slug: string; skillMarkdown?: string }> }>().results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ slug: 'email-drafting-assistant' }),
+      ]),
+    );
+    expect(response.json<{ results: Array<{ skillMarkdown?: string }> }>().results[0]).not.toHaveProperty('skillMarkdown');
+    expect(gateway.calls.some((call) => call.method.startsWith('skills.'))).toBe(false);
+  });
+
+  it('serves parsed preset skill details without exposing raw skill markdown', async () => {
+    const userA = await login(app, 'alice');
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/skills/catalog/email-drafting-assistant',
+      headers: { authorization: `Bearer ${userA.token}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      slug: 'email-drafting-assistant',
+      markdownOverview: expect.any(String),
+      markdownSections: expect.arrayContaining([
+        expect.objectContaining({ title: expect.any(String), content: expect.any(String) }),
+      ]),
+    });
+    expect(response.json()).not.toHaveProperty('skillMarkdown');
+    expect(gateway.calls.some((call) => call.method.startsWith('skills.'))).toBe(false);
+  });
+
+  it('installs preset skills into the owning agent sidecar and starts an unprepared container', async () => {
+    const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      requests.push({ url, body });
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      if (url.endsWith('/agent/skills')) {
+        return new Response(JSON.stringify({ ok: true, skills: [] }), { status: 200 });
+      }
+      if (url.endsWith('/agent/skills/install')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          installed: {
+            slug: body?.slug,
+            name: body?.name,
+            version: body?.version,
+            enabled: true,
+          },
+          skills: [{
+            slug: body?.slug,
+            name: body?.name,
+            version: body?.version,
+            enabled: true,
+          }],
+        }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const fakeHostRuntime = new FakeHostRuntime();
+    const skillApp = buildApp(testAppConfig({
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: undefined,
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: true,
+      },
+    }), {
+      hostRuntime: fakeHostRuntime,
+    });
+    await skillApp.ready();
+
+    try {
+      const userA = await login(skillApp, 'alice');
+      const response = await skillApp.inject({
+        method: 'POST',
+        url: `/api/agents/${userA.agent?.id}/skills/install`,
+        headers: { authorization: `Bearer ${userA.token}` },
+        payload: { slug: 'email-drafting-assistant' },
+      });
+
+      expect(response.statusCode).toBe(201);
+      expect(fakeHostRuntime.created).toHaveLength(1);
+      expect(fakeHostRuntime.started).toHaveLength(1);
+      expect(requests.some((request) => request.url.includes(fakeHostRuntime.started[0]) && request.url.endsWith('/agent/skills/install'))).toBe(true);
+      expect(requests.find((request) => request.url.endsWith('/agent/skills/install'))?.body).toMatchObject({
+        slug: 'email-drafting-assistant',
+        skillMarkdown: expect.stringContaining('#'),
+      });
+      expect(gateway.calls.some((call) => call.method.startsWith('skills.'))).toBe(false);
+    } finally {
+      await skillApp.close();
+    }
+  });
+
+  it('blocks users from installing skills on another user agent', async () => {
+    const userA = await login(app, 'alice');
+    const userB = await login(app, 'bob');
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/agents/${userA.agent?.id}/skills/install`,
+      headers: { authorization: `Bearer ${userB.token}` },
+      payload: { slug: 'paper-reading-assistant' },
+    });
+
+    expect(response.statusCode).toBe(404);
+  });
+
+  it('stores per-agent model settings through the owning sidecar without returning the api key', async () => {
+    const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      requests.push({ url, body });
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      if (url.endsWith('/agent/model')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          modelProvider: body?.provider,
+          baseUrl: body?.baseUrl,
+          model: body?.model,
+          apiKeyConfigured: Boolean(body?.apiKey),
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const fakeHostRuntime = new FakeHostRuntime();
+    const modelApp = buildApp(testAppConfig({
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: undefined,
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: true,
+      },
+    }), {
+      hostRuntime: fakeHostRuntime,
+    });
+    await modelApp.ready();
+
+    try {
+      const userA = await login(modelApp, 'alice');
+      const response = await modelApp.inject({
+        method: 'PATCH',
+        url: `/api/agents/${userA.agent?.id}/model`,
+        headers: { authorization: `Bearer ${userA.token}` },
+        payload: {
+          provider: 'openai-compatible',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4.1',
+          apiKey: 'secret-key',
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        provider: 'openai-compatible',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4.1',
+        apiKeyConfigured: true,
+      });
+      expect(JSON.stringify(response.json())).not.toContain('secret-key');
+      expect(fakeHostRuntime.created).toHaveLength(1);
+      expect(fakeHostRuntime.started).toHaveLength(1);
+      expect(requests.find((request) => request.url.endsWith('/agent/model'))?.body).toMatchObject({
+        provider: 'openai-compatible',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4.1',
+        apiKey: 'secret-key',
+      });
+    } finally {
+      await modelApp.close();
+    }
+  });
+
+  it('returns model options from platform config and local vLLM discovery without secrets', async () => {
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({
+          data: [{ id: 'local-qwen-test' }, { id: 'local-coder-test' }],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const modelOptionsApp = buildApp(testAppConfig({
+      modelProvider: {
+        type: 'openai-compatible',
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        model: 'fallback-model',
+      },
+    }));
+    await modelOptionsApp.ready();
+
+    try {
+      const userA = await login(modelOptionsApp, 'alice');
+      const response = await modelOptionsApp.inject({
+        method: 'GET',
+        url: '/api/models/options',
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+
+      expect(response.statusCode).toBe(200);
+      const body = response.json();
+      expect(body.defaultConfig).toMatchObject({
+        provider: 'openai-compatible',
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        model: 'fallback-model',
+        apiKeyConfigured: false,
+      });
+      expect(body.local).toMatchObject({
+        key: 'local-vllm',
+        available: true,
+        model: 'local-qwen-test',
+        modelIds: ['local-qwen-test', 'local-coder-test'],
+      });
+      expect(body.presets.some((preset: { key: string }) => preset.key === 'custom')).toBe(true);
+      expect(JSON.stringify(body)).not.toContain('secret');
+    } finally {
+      await modelOptionsApp.close();
+    }
   });
 
   it('rejects cross-user stream access', async () => {

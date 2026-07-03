@@ -35,6 +35,7 @@ export function createAppDependencies(config: AppConfig = loadConfig(), options:
     store,
     stream,
     config,
+    hostRuntimeService,
     sessionService,
     fileService: fileAssetService,
   });
