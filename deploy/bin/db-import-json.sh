@@ -10,9 +10,10 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 accounts="$tmp_dir/accounts.json"
 agents="$tmp_dir/agents.json"
+api_container="$(compose_container_name api)"
 
-docker exec xuanzhi-platform-api-1 sh -lc 'cat /data/.xuanzhi/accounts.json 2>/dev/null || echo "{\"version\":1,\"users\":[]}"' > "$accounts"
-docker exec xuanzhi-platform-api-1 sh -lc 'cat /data/.xuanzhi/agents.json 2>/dev/null || echo "{\"version\":1,\"agents\":[]}"' > "$agents"
+docker exec "$api_container" sh -lc 'cat /data/.xuanzhi/accounts.json 2>/dev/null || echo "{\"version\":1,\"users\":[]}"' > "$accounts"
+docker exec "$api_container" sh -lc 'cat /data/.xuanzhi/agents.json 2>/dev/null || echo "{\"version\":1,\"agents\":[]}"' > "$agents"
 
 print_header "Import JSON account/agent records into PostgreSQL"
 node "$REPO_ROOT/deploy/db/json-to-sql.mjs" "$accounts" "$agents" \

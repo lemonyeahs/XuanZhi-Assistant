@@ -1,185 +1,189 @@
-# 玄知服务器部署说明
+# XuanZhi Docker Deployment
 
-本目录用于把玄知后端和前端部署到 Linux 主机。
+This directory contains the portable Docker Compose deployment for XuanZhi. It is intended to run on any host with Docker Engine and Docker Compose v2: an appliance, a Linux server, a cloud VM, Docker Desktop, or a local development machine.
 
-当前目标是服务器化基线：
+## 1. Quick Start
 
-```text
-Nginx -> Web
-      -> API
-API -> openclaw-sidecar
-API -> 宿主机 vLLM
+From the repository root:
+
+```bash
+bash deploy/bin/init-env.sh
+bash deploy/bin/platform-up.sh --build
+bash deploy/bin/platform-status.sh
 ```
 
-旧的宿主机 OpenClaw Gateway 只作为兼容入口保留。新功能优先走 Sidecar Runtime。
-
-## 1. 环境
-
-目标主机可以是一体机、开发者自己的 Linux 主机，或本机 Docker 环境。下面的地址只作为部署者本机示例，不是项目默认值：
+Open:
 
 ```text
 http://<server-lan-ip>:8080
 ```
 
-宿主机已有服务：
+For local-only testing:
 
 ```text
-vLLM: http://127.0.0.1:8000/v1
+http://127.0.0.1:8080
 ```
 
-Compose 会默认构建并启动 `openclaw-sidecar` 服务。开发者也可以用 `XUANZHI_AGENT_SIDECAR_URL` 指向自己的测试 sidecar。
+## 2. Configuration
 
-## 2. 配置
+The default env file is:
 
-复制配置：
+```text
+deploy/.env.server
+```
+
+Create it with:
+
+```bash
+bash deploy/bin/init-env.sh
+```
+
+or:
 
 ```bash
 cp deploy/.env.server.example deploy/.env.server
 ```
 
-至少修改：
+Review these values before production use:
 
 ```text
-XUANZHI_API_TOKEN
 POSTGRES_PASSWORD
+XUANZHI_API_TOKEN
+XUANZHI_PUBLIC_BASE_URL
+XUANZHI_MODEL_BASE_URL
+XUANZHI_MODEL_NAME
 ```
 
-服务器基线推荐把 API 默认切到 Compose 内置 sidecar：
-
-```text
-XUANZHI_RUNTIME_DEFAULT=sidecar
-XUANZHI_RUNTIME_CONTAINERS=true
-XUANZHI_AGENT_SIDECAR_URL=http://openclaw-sidecar:8787
-OPENCLAW_AUTO_START=false
-OPENCLAW_WS_URL=
-```
-
-如果开发者使用自己 host 端口映射的 sidecar，可以改成：
-
-```text
-XUANZHI_AGENT_SIDECAR_URL=http://host.docker.internal:<sidecar-host-port>
-```
-
-开发期可保持：
-
-```text
-XUANZHI_CORS_ORIGIN=*
-```
-
-生产期建议改成实际域名。
-
-## 3. 启动
+You can override the env file and Compose project name:
 
 ```bash
-docker compose --env-file deploy/.env.server -f deploy/docker-compose.server.yml up -d --build
+export XUANZHI_ENV_FILE=/path/to/.env.server
+export XUANZHI_COMPOSE_PROJECT_NAME=xuanzhi-platform-dev
 ```
 
-访问：
+## 3. Services
 
 ```text
-http://<server-lan-ip>:8080
+nginx             public HTTP entry, default port 8080
+web               frontend static assets
+api               backend, auth, Agent orchestration, Docker runtime
+postgres          PostgreSQL database
+redis             Redis infrastructure
+openclaw-sidecar  baseline Sidecar and Agent image build source
 ```
 
-检查设备信息：
-
-```bash
-curl http://127.0.0.1:8080/.well-known/xuanzhi-device
-curl http://127.0.0.1:8080/api/device/info
-docker compose --env-file deploy/.env.server -f deploy/docker-compose.server.yml exec openclaw-sidecar \
-  node -e "fetch('http://127.0.0.1:8787/health').then(r=>r.text()).then(console.log)"
-```
-
-sidecar 模式下设备信息应包含：
+Dynamic user Agent containers are created by the API and use the default prefix:
 
 ```text
-runtime.mode=sidecar
-runtime.sidecarUrl=http://openclaw-sidecar:8787
-gateway.enabled=false
+xuanzhi-agent-
 ```
 
-标准验收：
+## 4. Common Commands
+
+Start:
 
 ```bash
-bash deploy/smoke-sidecar-runtime.sh
+bash deploy/bin/platform-up.sh
+```
+
+Rebuild and start:
+
+```bash
+bash deploy/bin/platform-up.sh --build
+```
+
+Stop while keeping volumes:
+
+```bash
+bash deploy/bin/platform-down.sh
+```
+
+Restart:
+
+```bash
+bash deploy/bin/platform-restart.sh
+```
+
+Status:
+
+```bash
+bash deploy/bin/platform-status.sh
+```
+
+Logs:
+
+```bash
+bash deploy/bin/platform-logs.sh api
+bash deploy/bin/platform-logs.sh web
+bash deploy/bin/platform-logs.sh openclaw-sidecar
+```
+
+Agent containers:
+
+```bash
+bash deploy/bin/agent-list.sh
+bash deploy/bin/agent-inspect.sh agent_<id>
+```
+
+## 5. Smoke Tests
+
+Run all smoke tests:
+
+```bash
+bash deploy/bin/smoke-all.sh
+```
+
+Run a single smoke test:
+
+```bash
+bash deploy/smoke-runtime-sidecar-stream.sh
 bash deploy/smoke-host-runtime-api.sh
 bash deploy/smoke-openclaw-sidecar-chat.sh
 ```
 
-三个脚本都针对当前 `http://127.0.0.1:8080` Compose 平台，不会启动临时 API，也不依赖历史手工 `18790` sidecar。需要验证远程地址时可以覆盖：
+Test a remote host:
 
 ```bash
-XUANZHI_SMOKE_BASE_URL=http://<server-lan-ip>:8080 bash deploy/smoke-openclaw-sidecar-chat.sh
+XUANZHI_SMOKE_BASE_URL=http://<server-lan-ip>:8080 \
+  bash deploy/smoke-openclaw-sidecar-chat.sh
 ```
 
-## 4. 客户端连接
+## 6. Model Endpoint
 
-### 浏览器 / PWA
-
-直接访问：
+The platform expects an OpenAI-compatible endpoint. For a model server running on the Docker host, use:
 
 ```text
-http://<server-lan-ip>:8080
+XUANZHI_MODEL_BASE_URL=http://host.docker.internal:8000/v1
 ```
 
-正式移动端建议使用 HTTPS、Tailscale Serve、Cloudflare Tunnel 或 Caddy。
-
-### 桌面 App 壳
-
-后续桌面壳连接页可以探测：
+For a remote model API:
 
 ```text
-GET /.well-known/xuanzhi-device
+XUANZHI_MODEL_BASE_URL=https://api.example.com/v1
+XUANZHI_MODEL_NAME=<model-name>
+XUANZHI_MODEL_API_KEY=<api-key>
 ```
 
-获得 `apiBaseUrl`、设备名、模型和 Runtime 状态。`gateway` 字段仅用于兼容旧宿主机 OpenClaw Gateway，不应作为新客户端判断聊天能力的主依据。
+Do not commit real API keys.
 
-### 内置前端 + 远程 API
+## 7. Data
 
-前端支持运行时配置：
-
-```js
-window.__XUANZHI_RUNTIME_CONFIG__ = {
-  apiBaseUrl: 'http://<server-lan-ip>:8080'
-};
-```
-
-也可以替换：
+Important volumes:
 
 ```text
-apps/web/public/runtime-config.js
-apps/web/public/runtime-config.json
+<compose-project>_api-data
+<compose-project>_postgres-data
+<compose-project>_redis-data
+<compose-project>_openclaw-sidecar-workspace
+xuanzhi-agent-workspace-agent_<agentId>
 ```
 
-## 5. OpenClaw Agent 容器模板
+Do not delete volumes unless you have a backup and intend to remove the data.
 
-标准 OpenClaw Agent 容器模板在：
+## 8. Detailed Manual
 
-```text
-templates/agents/openclaw
-```
-
-它符合下一代结构：
+See:
 
 ```text
-Agent Container -> Sidecar :8787 -> OpenClaw Runtime
-```
-
-当前模板已在服务器上验证：
-
-```text
-xuanzhi/agent-openclaw:2026.6.10-baseline
-```
-
-## 6. 注意事项
-
-- 不要让浏览器或 App 直接访问 OpenClaw Gateway。
-- 不要在生产环境长期使用 `XUANZHI_CORS_ORIGIN=*`。
-- 不要让普通用户指定 Docker image。
-- 当前 Compose 中 PostgreSQL/Redis 已准备好，但后端代码还未完成 PostgreSQL 替换，后续需要继续迁移。
-- 当前 `openclaw-sidecar` 是 Compose 基线容器，用于保证产品可用；它还不是最终“一用户一容器”实现。
-
-更多协作说明见：
-
-```text
-docs/基础设施与协作开发交接.md
+docs/运行启动与保活手册.md
 ```

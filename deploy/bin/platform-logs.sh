@@ -12,7 +12,14 @@ case "$SERVICE" in
   nginx|web|api|postgres|redis|openclaw-sidecar)
     compose logs -f "$SERVICE" "$@"
     ;;
-  vllm-qwen|xuanzhi-agent-*)
+  "$EXTERNAL_MODEL_CONTAINER")
+    if [[ -z "$EXTERNAL_MODEL_CONTAINER" ]]; then
+      echo "External model container is not configured. Set XUANZHI_EXTERNAL_MODEL_CONTAINER if needed." >&2
+      exit 1
+    fi
+    docker logs -f "$SERVICE" "$@"
+    ;;
+  "$AGENT_CONTAINER_PREFIX"*)
     docker logs -f "$SERVICE" "$@"
     ;;
   *)
@@ -23,7 +30,10 @@ Known compose services:
   nginx web api postgres redis openclaw-sidecar
 
 For dynamic Agent containers, pass the full container name:
-  xuanzhi-agent-agent_<agentId>
+  ${AGENT_CONTAINER_PREFIX}agent_<agentId>
+
+For an external model container, set:
+  XUANZHI_EXTERNAL_MODEL_CONTAINER=<container-name>
 EOF
     exit 1
     ;;

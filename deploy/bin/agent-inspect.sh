@@ -10,15 +10,15 @@ Usage: deploy/bin/agent-inspect.sh <agentId|containerName>
 
 Examples:
   deploy/bin/agent-inspect.sh agent_abc
-  deploy/bin/agent-inspect.sh xuanzhi-agent-agent_abc
+  deploy/bin/agent-inspect.sh ${AGENT_CONTAINER_PREFIX}agent_abc
 EOF
   exit 1
 fi
 
-if [[ "$TARGET" == xuanzhi-agent-* ]]; then
+if [[ "$TARGET" == "$AGENT_CONTAINER_PREFIX"* ]]; then
   CONTAINER="$TARGET"
 else
-  CONTAINER="xuanzhi-agent-$TARGET"
+  CONTAINER="$AGENT_CONTAINER_PREFIX$TARGET"
 fi
 
 print_header "Container"

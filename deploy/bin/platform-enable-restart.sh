@@ -22,13 +22,7 @@ print_header "Apply container restart policy"
 containers=()
 while read -r name; do
   [[ -n "$name" ]] && containers+=("$name")
-done < <(
-  docker ps -a \
-    --filter "name=xuanzhi-platform" \
-    --filter "name=xuanzhi-agent" \
-    --filter "name=vllm-qwen" \
-    --format '{{.Names}}'
-)
+done < <(list_relevant_container_names)
 
 if [[ ${#containers[@]} -gt 0 ]]; then
   docker update --restart unless-stopped "${containers[@]}"
