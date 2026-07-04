@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, resolve, sep } from 'node:path';
 
@@ -10,7 +10,7 @@ const workspace = process.env.WORKSPACE ?? '/workspace';
 const gatewayUrl = `ws://${process.env.OPENCLAW_GATEWAY_HOST ?? '127.0.0.1'}:${process.env.OPENCLAW_GATEWAY_PORT ?? '18789'}`;
 const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-token';
 const sidecarProtocolVersion = 1;
-const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'skills.install', 'skills.status', 'model.configure'];
+const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'skills.install', 'skills.status', 'skills.uninstall', 'model.configure'];
 const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
 
 function sendJson(res, statusCode, body) {
@@ -234,6 +234,26 @@ async function updateSkill(body) {
   const installed = index.installed.map((item) => (item.slug === slug ? next : item));
   await writeSkillIndex({ version: 1, installed });
   return { ok: true, skill: next };
+}
+
+async function uninstallSkill(slugValue) {
+  const slug = safeSkillSlug(slugValue);
+  const index = await readSkillIndex();
+  const current = index.installed.find((item) => item.slug === slug);
+  if (!current) {
+    throw new Error(`Skill is not installed: ${slug}`);
+  }
+
+  const installed = index.installed.filter((item) => item.slug !== slug);
+  await writeSkillIndex({ version: 1, installed });
+  await rm(workspacePath(`skills/${slug}`), { recursive: true, force: true });
+
+  return {
+    ok: true,
+    removed: current,
+    skills: installed,
+    restartRequired: false,
+  };
 }
 
 async function installedSkillsContext() {
@@ -1224,6 +1244,20 @@ async function handle(req, res) {
       const body = await readJson(req);
       const slug = decodeURIComponent(url.pathname.replace('/agent/skills/', ''));
       const result = await updateSkill({ ...body, slug });
+      sendJson(res, 200, result);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'DELETE' && url.pathname.startsWith('/agent/skills/')) {
+    try {
+      const slug = decodeURIComponent(url.pathname.replace('/agent/skills/', ''));
+      const result = await uninstallSkill(slug);
       sendJson(res, 200, result);
     } catch (error) {
       sendJson(res, 400, {

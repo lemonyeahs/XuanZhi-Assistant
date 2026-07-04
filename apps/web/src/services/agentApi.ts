@@ -1,5 +1,5 @@
 import { authFetch } from './apiClient';
-import type { Agent, AgentModelConfig, AgentTemplate, ModelOptionsResponse, Task, XuanzhiAgentProfile } from '../types/protocol';
+import type { Agent, AgentModelConfig, AgentTemplate, ModelOptionsResponse, ModelProbeResponse, Task, XuanzhiAgentProfile } from '../types/protocol';
 
 export type SkillCatalogItem = {
   slug: string;
@@ -86,6 +86,17 @@ export function getModelOptions() {
   return authFetch<ModelOptionsResponse>('/api/models/options');
 }
 
+export function probeModels(input: {
+  provider: string;
+  baseUrl: string;
+  apiKey?: string;
+}) {
+  return authFetch<ModelProbeResponse>('/api/models/probe', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
 export function updateAgentModelConfig(agentId: string, input: {
   provider: string;
   baseUrl: string;
@@ -168,6 +179,15 @@ export function updateAgentSkill(agentId: string, slug: string, enabled: boolean
     {
       method: 'PATCH',
       body: JSON.stringify({ enabled }),
+    },
+  );
+}
+
+export function uninstallAgentSkill(agentId: string, slug: string) {
+  return authFetch<{ ok: boolean; removed: InstalledAgentSkill; skills: InstalledAgentSkill[] }>(
+    `/api/agents/${agentId}/skills/${encodeURIComponent(slug)}`,
+    {
+      method: 'DELETE',
     },
   );
 }

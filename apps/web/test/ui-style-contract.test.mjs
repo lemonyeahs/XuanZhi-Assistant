@@ -44,6 +44,17 @@ test('assistant shell exposes the QClaw-style workspace structure', async () => 
   assert.match(assistantCss, /grid-template-columns:\s*var\(--nav-rail-width\) var\(--agent-sidebar-width\)/, 'expected rail + agent list columns');
 });
 
+test('web root has a stable error boundary fallback', async () => {
+  const main = await read('src/main.tsx');
+  const errorBoundary = await read('src/components/ui/ErrorBoundary.tsx');
+  const baseCss = await read('src/styles/base.css');
+
+  assert.match(main, /<ErrorBoundary>/, 'expected the app root to be wrapped by an error boundary');
+  assert.match(errorBoundary, /componentDidCatch/, 'expected UI crashes to be captured');
+  assert.match(errorBoundary, /刷新页面/, 'expected a visible recovery action');
+  assert.match(baseCss, /app-error-boundary/, 'expected the fallback screen to have stable styles');
+});
+
 test('settings dialog is promoted to a static settings center', async () => {
   const sidebar = await read('src/components/assistant/Sidebar.tsx');
   const settingsCenter = await read('src/components/assistant/SettingsCenter.tsx');

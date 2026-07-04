@@ -10,6 +10,7 @@ import { registerEventRoutes } from '../routes/eventRoutes.js';
 import { registerDeviceRoutes } from '../routes/deviceRoutes.js';
 import { registerFileRoutes } from '../routes/fileRoutes.js';
 import { registerGatewayRoutes } from '../routes/gatewayRoutes.js';
+import { registerHealthRoutes } from '../routes/healthRoutes.js';
 import { registerMessageRoutes } from '../routes/messageRoutes.js';
 import { registerOpenClawTaskRoutes } from '../routes/openclawTaskRoutes.js';
 import { registerSessionRoutes } from '../routes/sessionRoutes.js';
@@ -18,6 +19,7 @@ import { registerStreamRoutes } from '../routes/streamRoutes.js';
 import { registerTaskRoutes } from '../routes/taskRoutes.js';
 
 export function registerRoutes(app: FastifyInstance, dependencies: AppDependencies) {
+  registerHealthRoutes(app, dependencies);
   registerAuthRoutes(app, dependencies);
   registerDeviceRoutes(app, dependencies);
   registerAgentRoutes(app, dependencies);

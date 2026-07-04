@@ -251,6 +251,10 @@
   pointer-events: none;
 }
 
+.skill-sidebar-panel {
+  flex: 1;
+}
+
 .brand-row {
   display: flex;
   align-items: center;

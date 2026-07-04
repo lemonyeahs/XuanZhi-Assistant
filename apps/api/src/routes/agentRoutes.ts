@@ -251,8 +251,8 @@ function modelProviderPresets(local: ModelProviderPreset): ModelProviderPreset[]
       name: 'OpenAI',
       provider: 'openai-compatible',
       baseUrl: 'https://api.openai.com/v1',
-      model: 'gpt-4.1',
-      description: '填写 OpenAI API Key 后可用，适合通用对话、工具调用和复杂推理。',
+      model: '',
+      description: '填写 API Key 后获取账号可用模型列表，再选择具体模型。',
       requiresApiKey: true,
       category: 'cloud',
     },
@@ -261,8 +261,8 @@ function modelProviderPresets(local: ModelProviderPreset): ModelProviderPreset[]
       name: 'DeepSeek',
       provider: 'openai-compatible',
       baseUrl: 'https://api.deepseek.com/v1',
-      model: 'deepseek-chat',
-      description: 'OpenAI-compatible 接口，填写 API Key 后可作为轻量通用模型接入。',
+      model: '',
+      description: '填写 API Key 后从 DeepSeek 接口读取真实可用模型。',
       requiresApiKey: true,
       category: 'cloud',
     },
@@ -271,8 +271,8 @@ function modelProviderPresets(local: ModelProviderPreset): ModelProviderPreset[]
       name: 'SiliconFlow',
       provider: 'openai-compatible',
       baseUrl: 'https://api.siliconflow.cn/v1',
-      model: 'Qwen/Qwen3-32B',
-      description: '可接入多种开源模型，适合后续按预算和速度切换。',
+      model: '',
+      description: '填写 API Key 后获取 SiliconFlow 账号下的模型列表。',
       requiresApiKey: true,
       category: 'cloud',
     },
@@ -289,14 +289,24 @@ function modelProviderPresets(local: ModelProviderPreset): ModelProviderPreset[]
   ];
 }
 
-async function probeOpenAiCompatibleModels(baseUrl: string) {
+async function probeOpenAiCompatibleModels(baseUrl: string, apiKey?: string, timeoutMs = 3_500) {
   const url = `${baseUrl.replace(/\/+$/, '')}/models`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1800);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const headers: Record<string, string> = {};
+    if (apiKey?.trim()) {
+      headers.authorization = `Bearer ${apiKey.trim()}`;
+    }
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers,
+    });
     if (!response.ok) {
-      return { available: false, reason: `HTTP ${response.status}` };
+      const reason = response.status === 401 || response.status === 403
+        ? 'API Key 无效或无权访问模型列表'
+        : `模型列表请求失败：HTTP ${response.status}`;
+      return { available: false, reason };
     }
     const payload = await response.json().catch(() => ({})) as { data?: Array<{ id?: string }> };
     const modelIds = Array.isArray(payload.data)
@@ -307,7 +317,7 @@ async function probeOpenAiCompatibleModels(baseUrl: string) {
     return {
       available: false,
       reason: error instanceof Error && error.name === 'AbortError'
-        ? '探测超时'
+        ? '模型列表请求超时'
         : error instanceof Error
           ? error.message
           : String(error),
@@ -471,6 +481,48 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
       local,
       presets: modelProviderPresets(local),
       updatedAt: new Date().toISOString(),
+    };
+  });
+
+  app.post('/api/models/probe', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+    const body = request.body as {
+      provider?: unknown;
+      baseUrl?: unknown;
+      apiKey?: unknown;
+    };
+
+    let provider: string;
+    let baseUrl: string;
+    try {
+      provider = normalizeRequiredString(body.provider, 'provider');
+      baseUrl = normalizeRequiredString(body.baseUrl, 'baseUrl').replace(/\/+$/, '');
+    } catch (error) {
+      return reply.status(400).send({ message: error instanceof Error ? error.message : String(error) });
+    }
+    if (provider !== 'openai-compatible') {
+      return reply.status(400).send({ message: 'Only OpenAI-compatible providers are supported for model discovery' });
+    }
+
+    const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : undefined;
+    const probe = await probeOpenAiCompatibleModels(baseUrl, apiKey, 5_000);
+    if (!probe.available) {
+      return reply.status(400).send({
+        available: false,
+        provider,
+        baseUrl,
+        modelIds: [],
+        checkedAt: new Date().toISOString(),
+        reason: probe.reason || '模型列表不可用',
+      });
+    }
+    return {
+      available: true,
+      provider,
+      baseUrl,
+      modelIds: probe.modelIds ?? [],
+      checkedAt: new Date().toISOString(),
     };
   });
 

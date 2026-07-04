@@ -243,6 +243,13 @@ export class SidecarClient implements AgentRuntimeClient {
     );
   }
 
+  async uninstallSkill(slug: string) {
+    return this.request<{ ok: boolean; removed: SidecarSkill; skills: SidecarSkill[] }>(
+      'DELETE',
+      `/agent/skills/${encodeURIComponent(slug)}`,
+    );
+  }
+
   async configureModel(input: SidecarModelConfigInput) {
     return this.request<{
       ok: boolean;
@@ -313,7 +320,7 @@ export class SidecarClient implements AgentRuntimeClient {
     return finalEvent;
   }
 
-  private async request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<T> {
+  private async request<T>(method: 'DELETE' | 'GET' | 'POST' | 'PATCH', path: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {

@@ -190,4 +190,22 @@ export function registerSkillRoutes(app: FastifyInstance, dependencies: AppDepen
       return handleSkillError(reply, '更新技能', error);
     }
   });
+
+  app.delete('/api/agents/:agentId/skills/:skillKey', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+
+    const { agentId, skillKey } = request.params as { agentId: string; skillKey: string };
+    const agent = dependencies.store.getAgent(agentId);
+    if (!assertAgentAccess(agent, auth.user.id, auth.user.role === 'admin')) {
+      return reply.status(404).send({ message: 'Agent not found' });
+    }
+
+    try {
+      const client = await ensureAgentSidecar(agent!, dependencies);
+      return await client.uninstallSkill(skillKey);
+    } catch (error) {
+      return handleSkillError(reply, 'Uninstall skill', error);
+    }
+  });
 }

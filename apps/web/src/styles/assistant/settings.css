@@ -416,6 +416,40 @@
   outline: 0;
 }
 
+.model-form-card select:disabled {
+  color: #a1a1aa;
+  background: #f4f4f5;
+  cursor: not-allowed;
+}
+
+.model-probe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+}
+
+.model-probe-row .ant-typography-secondary {
+  min-width: 0;
+  color: #71717a;
+  font-size: 12px;
+}
+
+.model-probe-error {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 9px 10px;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  background: #fff7ed;
+  color: #b45309;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .model-form-footer {
   display: flex;
   align-items: center;

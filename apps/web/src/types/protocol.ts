@@ -29,6 +29,7 @@ export type {
   MessagePlanStep,
   MessageToolCall,
   ModelOptionsResponse,
+  ModelProbeResponse,
   ModelProviderPreset,
   SessionInfo,
   SessionMessage,

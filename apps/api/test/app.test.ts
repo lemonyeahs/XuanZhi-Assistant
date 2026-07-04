@@ -2599,6 +2599,57 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     expect(response.statusCode).toBe(404);
   });
 
+  it('uninstalls skills from the owning agent sidecar', async () => {
+    const requests: Array<{ method?: string; url: string }> = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      requests.push({ method: init?.method, url });
+      if (url.endsWith('/agent/skills/email-drafting-assistant')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          removed: { slug: 'email-drafting-assistant', name: '邮件处理助手', version: '1.1.0' },
+          skills: [],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, skills: [] }), { status: 200 });
+    }) as typeof fetch;
+
+    const skillApp = buildApp(testAppConfig({
+      features: {
+        pwa: false,
+        desktopShell: false,
+        runtimeContainers: false,
+      },
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://sidecar.test',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: false,
+      },
+    }));
+    await skillApp.ready();
+
+    try {
+      const userA = await login(skillApp, 'alice');
+      const response = await skillApp.inject({
+        method: 'DELETE',
+        url: `/api/agents/${userA.agent?.id}/skills/email-drafting-assistant`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(requests).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          method: 'DELETE',
+          url: 'http://sidecar.test/agent/skills/email-drafting-assistant',
+        }),
+      ]));
+    } finally {
+      await skillApp.close();
+    }
+  });
+
   it('stores per-agent model settings through the owning sidecar without returning the api key', async () => {
     const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
     globalThis.fetch = vi.fn(async (input, init) => {
@@ -2711,10 +2762,90 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
         model: 'local-qwen-test',
         modelIds: ['local-qwen-test', 'local-coder-test'],
       });
+      expect(body.presets.find((preset: { key: string }) => preset.key === 'openai')?.model).toBe('');
+      expect(body.presets.find((preset: { key: string }) => preset.key === 'deepseek')?.model).toBe('');
+      expect(body.presets.find((preset: { key: string }) => preset.key === 'siliconflow')?.model).toBe('');
       expect(body.presets.some((preset: { key: string }) => preset.key === 'custom')).toBe(true);
       expect(JSON.stringify(body)).not.toContain('secret');
     } finally {
       await modelOptionsApp.close();
+    }
+  });
+
+  it('probes provider model lists with the supplied API key without returning the key', async () => {
+    const fetchCalls: Array<{ url: string; headers?: HeadersInit }> = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      fetchCalls.push({ url: String(input), headers: init?.headers });
+      return new Response(JSON.stringify({
+        data: [{ id: 'real-model-a' }, { id: 'real-model-b' }],
+      }), { status: 200 });
+    }) as typeof fetch;
+
+    const modelProbeApp = buildApp(testAppConfig());
+    await modelProbeApp.ready();
+
+    try {
+      const userA = await login(modelProbeApp, 'alice');
+      const response = await modelProbeApp.inject({
+        method: 'POST',
+        url: '/api/models/probe',
+        headers: { authorization: `Bearer ${userA.token}` },
+        payload: {
+          provider: 'openai-compatible',
+          baseUrl: 'https://api.example.com/v1/',
+          apiKey: 'real-key',
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        available: true,
+        provider: 'openai-compatible',
+        baseUrl: 'https://api.example.com/v1',
+        modelIds: ['real-model-a', 'real-model-b'],
+      });
+      expect(fetchCalls[0]).toMatchObject({
+        url: 'https://api.example.com/v1/models',
+      });
+      expect(fetchCalls[0]?.headers).toMatchObject({
+        authorization: 'Bearer real-key',
+      });
+      expect(JSON.stringify(response.json())).not.toContain('real-key');
+    } finally {
+      await modelProbeApp.close();
+    }
+  });
+
+  it('reports invalid provider API keys as a probe failure without leaking the key', async () => {
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ error: 'bad key' }), { status: 401 })) as typeof fetch;
+
+    const modelProbeApp = buildApp(testAppConfig());
+    await modelProbeApp.ready();
+
+    try {
+      const userA = await login(modelProbeApp, 'alice');
+      const response = await modelProbeApp.inject({
+        method: 'POST',
+        url: '/api/models/probe',
+        headers: { authorization: `Bearer ${userA.token}` },
+        payload: {
+          provider: 'openai-compatible',
+          baseUrl: 'https://api.example.com/v1',
+          apiKey: 'wrong-key',
+        },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({
+        available: false,
+        provider: 'openai-compatible',
+        baseUrl: 'https://api.example.com/v1',
+        modelIds: [],
+      });
+      expect(response.json().reason).toContain('API Key');
+      expect(JSON.stringify(response.json())).not.toContain('wrong-key');
+    } finally {
+      await modelProbeApp.close();
     }
   });
 

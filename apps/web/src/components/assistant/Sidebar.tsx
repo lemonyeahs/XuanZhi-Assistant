@@ -62,7 +62,7 @@ function formatConversationTime(value: string) {
 const userNavRailItems: Array<{ key: WorkspaceKey; label: string; icon: ReactNode }> = [
   { key: 'chat', label: '对话', icon: <Icon name="message" /> },
   { key: 'file', label: '文件', icon: <Icon name="file-text" /> },
-  { key: 'skills', label: '技能', icon: <Icon name="book" /> },
+  { key: 'skills', label: '能力', icon: <Icon name="book" /> },
 ];
 
 const adminSectionItems: Array<{
@@ -271,17 +271,7 @@ export function Sidebar({
             onCategoryChange={onFileCategoryChange}
           />
         ) : activeWorkspace === 'skills' ? (
-          <div className="admin-sidebar-panel">
-            <div className="admin-sidebar-header">
-              <Text className="file-sidebar-title" strong>技能</Text>
-              <Text type="secondary">商店、我的技能与当前 Agent 安装状态</Text>
-            </div>
-            <div className="admin-sidebar-summary">
-              <span>当前 Agent</span>
-              <strong>{agentItems.find((agent) => agent.id === activeAgentId)?.name ?? '未选择'}</strong>
-              <small>技能会安装进这个 Agent 的独立容器，不影响其它账号。</small>
-            </div>
-          </div>
+          <div className="skill-sidebar-panel" aria-hidden="true" />
         ) : activeWorkspace === 'team' ? (
           <div className="admin-sidebar-panel">
             <div className="admin-sidebar-header">

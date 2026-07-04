@@ -406,6 +406,15 @@ export type ModelOptionsResponse = {
   updatedAt: string;
 };
 
+export type ModelProbeResponse = {
+  available: boolean;
+  provider: string;
+  baseUrl: string;
+  modelIds: string[];
+  checkedAt: string;
+  reason?: string;
+};
+
 export type SessionInfo = {
   sessionId: string;
   sessionKey: string;

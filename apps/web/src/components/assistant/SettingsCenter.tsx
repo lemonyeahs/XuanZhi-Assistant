@@ -23,6 +23,7 @@ function ModelSettingsPanel({ activeAgentId }: { activeAgentId: string }) {
     baseUrl: '',
     model: '',
     apiKey: '',
+    modelVerified: false,
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -39,6 +40,7 @@ function ModelSettingsPanel({ activeAgentId }: { activeAgentId: string }) {
           baseUrl: next.baseUrl,
           model: next.model,
           apiKey: '',
+          modelVerified: Boolean(next.model),
         });
       })
       .catch((error) => {
@@ -78,7 +80,7 @@ function ModelSettingsPanel({ activeAgentId }: { activeAgentId: string }) {
         <Text type="secondary">
           API Key 只写入当前 Agent 容器的 OpenClaw 配置，界面不会回显明文。
         </Text>
-        <Button type="primary" loading={saving} disabled={!draft.baseUrl.trim() || !draft.model.trim()} onClick={() => void save()}>
+        <Button type="primary" loading={saving} disabled={!draft.baseUrl.trim() || !draft.model.trim() || !draft.modelVerified} onClick={() => void save()}>
           保存模型配置
         </Button>
       </div>

@@ -121,6 +121,7 @@ export function AgentCreatePage({
     baseUrl: existingAgent?.modelConfig?.baseUrl ?? '',
     model: existingAgent?.modelConfig?.model ?? '',
     apiKey: '',
+    modelVerified: Boolean(existingAgent?.modelConfig?.model),
   }));
   const [templatesLoading, setTemplatesLoading] = useState(true);
   const [initializing, setInitializing] = useState(false);
@@ -168,7 +169,7 @@ export function AgentCreatePage({
 
   const canNext = useMemo(() => {
     if (step === 0) return Boolean(selectedTemplateId);
-    if (step === 1) return Boolean(modelDraft.provider.trim() && modelDraft.baseUrl.trim() && modelDraft.model.trim());
+    if (step === 1) return Boolean(modelDraft.provider.trim() && modelDraft.baseUrl.trim() && modelDraft.model.trim() && modelDraft.modelVerified);
     if (step === 2) {
       return profile.identity.displayName.trim().length > 0 && profile.identity.role.trim().length > 0;
     }
@@ -540,4 +541,3 @@ export function AgentCreatePage({
     </section>
   );
 }
-
