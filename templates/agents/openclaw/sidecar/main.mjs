@@ -1065,6 +1065,13 @@ function extractGatewayText(payload) {
   return '';
 }
 
+function humanizeGatewayError(message) {
+  if (/timeout|aborted|abort|request was aborted/i.test(String(message || ''))) {
+    return 'Agent 响应超时或被模型服务中断。请重试，或把任务拆成更短的问题。';
+  }
+  return String(message || 'Agent 运行失败');
+}
+
 function isDifferentSessionEvent(payload, sessionKey) {
   if (!payload || typeof payload !== 'object') return false;
   const keys = [
@@ -1250,12 +1257,23 @@ async function runGatewayChatStream(message, options, res) {
         }
         if (payload.state === 'error' || payload.state === 'aborted') {
           finalReceived = true;
-          sendStreamEvent(res, {
-            type: 'error',
-            ok: false,
-            error: payload.errorMessage || `Gateway chat ${payload.state}`,
-            content: accumulatedText,
-          });
+          if (accumulatedText.trim()) {
+            sendStreamEvent(res, {
+              type: 'final',
+              ok: true,
+              runtimeType: 'openclaw',
+              content: `${accumulatedText.trim()}\n\n（本轮响应被模型或运行时中断，已保留上方已生成内容。你可以继续追问或让 Agent 继续完成。）`,
+              output: accumulatedText,
+              exitCode: 0,
+            });
+          } else {
+            sendStreamEvent(res, {
+              type: 'error',
+              ok: false,
+              error: humanizeGatewayError(payload.errorMessage || `Gateway chat ${payload.state}`),
+              content: accumulatedText,
+            });
+          }
           res.end();
           close();
         }
@@ -1341,19 +1359,29 @@ async function runGatewayChatStream(message, options, res) {
   await new Promise((resolve) => {
     const timer = setTimeout(() => {
       if (!finalReceived) {
-        sendStreamEvent(res, {
-          type: 'final',
-          ok: true,
-          runtimeType: 'openclaw',
-          content: accumulatedText,
-          output: accumulatedText,
-          exitCode: 0,
-        });
+        if (accumulatedText.trim()) {
+          sendStreamEvent(res, {
+            type: 'final',
+            ok: true,
+            runtimeType: 'openclaw',
+            content: `${accumulatedText.trim()}\n\n（本轮响应超时，已保留上方已生成内容。你可以继续追问或让 Agent 继续完成。）`,
+            output: accumulatedText,
+            exitCode: 0,
+          });
+        } else {
+          sendStreamEvent(res, {
+            type: 'error',
+            ok: false,
+            runtimeType: 'openclaw',
+            error: 'Agent 响应超时，没有收到模型输出。请重试，或把任务拆成更短的问题。',
+            content: '',
+          });
+        }
         res.end();
       }
       close();
       resolve();
-    }, Number(process.env.SIDECAR_GATEWAY_STREAM_TIMEOUT_MS ?? 120_000));
+    }, Number(process.env.SIDECAR_GATEWAY_STREAM_TIMEOUT_MS ?? 300_000));
     ws.addEventListener('close', () => {
       clearTimeout(timer);
       resolve();

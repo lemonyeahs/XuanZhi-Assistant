@@ -58,7 +58,7 @@ describe('SidecarClient', () => {
     ]);
   });
 
-  it('fails when the sidecar stream ends without a final event', async () => {
+  it('fails with a user-facing message when the sidecar stream ends without a final event', async () => {
     const stream = new ReadableStream({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('{"type":"status","status":"running","text":"starting"}\n'));
@@ -72,6 +72,32 @@ describe('SidecarClient', () => {
       taskId: 'task_1',
       agentId: 'main',
       userId: 'user_1',
-    }, () => undefined)).rejects.toThrow('Agent sidecar stream ended without a final event');
+    }, () => undefined)).rejects.toThrow('Agent 响应流异常结束');
+  });
+
+  it('keeps partial content when the sidecar reports an interrupted run', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(encoder.encode('{"type":"delta","content":"partial answer"}\n'));
+        controller.enqueue(encoder.encode('{"type":"error","error":"Request was aborted","content":"partial answer"}\n'));
+        controller.close();
+      },
+    });
+    globalThis.fetch = vi.fn(async () => new Response(stream, { status: 200 })) as typeof fetch;
+
+    const result = await new SidecarClient('http://sidecar.local', 1_000).chat({
+      message: 'hi',
+      taskId: 'task_1',
+      agentId: 'main',
+      userId: 'user_1',
+    }, () => undefined);
+
+    expect(result).toMatchObject({
+      type: 'final',
+      ok: true,
+    });
+    expect(result.content).toContain('partial answer');
+    expect(result.content).toContain('已保留');
   });
 });

@@ -276,11 +276,12 @@ export class SidecarClient implements AgentRuntimeClient {
   }
 
   private async chatStream(input: SidecarChatInput, onEvent: (event: SidecarChatStreamEvent) => void) {
+    const streamTimeoutMs = Math.max(this.timeoutMs, 5 * 60_000);
     const response = await fetch(new URL('/agent/chat/stream', this.normalizedBaseUrl()), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(input),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: AbortSignal.timeout(streamTimeoutMs),
     });
 
     if (!response.ok) {
@@ -327,10 +328,20 @@ export class SidecarClient implements AgentRuntimeClient {
     }
 
     if (finalEvent?.type === 'error') {
-      throw new Error(finalEvent.error || finalEvent.stderr || 'Agent sidecar returned an error');
+      const partialContent = finalEvent.content || finalEvent.output || finalEvent.message;
+      if (partialContent?.trim()) {
+        return {
+          ...finalEvent,
+          type: 'final' as const,
+          ok: true,
+          content: `${partialContent.trim()}\n\n（本轮响应被模型或运行时中断，已保留上方已生成内容。你可以继续追问或让 Agent 继续完成。）`,
+          output: partialContent,
+        };
+      }
+      throw new Error(humanizeSidecarError(finalEvent.error || finalEvent.stderr || 'Agent sidecar returned an error'));
     }
     if (finalEvent?.type !== 'final') {
-      throw new Error('Agent sidecar stream ended without a final event');
+      throw new Error('Agent 响应流异常结束，没有收到最终结果。请重试，或把任务拆成更短的问题。');
     }
     return finalEvent;
   }
@@ -362,6 +373,13 @@ export class SidecarClient implements AgentRuntimeClient {
   private normalizedBaseUrl() {
     return this.baseUrl.endsWith('/') ? this.baseUrl : `${this.baseUrl}/`;
   }
+}
+
+function humanizeSidecarError(message: string) {
+  if (/timeout|aborted|abort/i.test(message)) {
+    return 'Agent 响应超时或被模型服务中断。请重试，或把任务拆成更短的问题。';
+  }
+  return message;
 }
 
 function parseStreamLine(line: string): SidecarChatStreamEvent | undefined {
@@ -419,7 +437,7 @@ function normalizeSidecarEvent(event: SidecarChatStreamEvent): RuntimeEvent {
     return {
       type: 'error',
       message: event.error || event.stderr || 'Agent sidecar returned an error',
-      content: event.output || event.content || event.message,
+      content: event.content || event.output || event.message,
       runtimeType: event.runtimeType,
       exitCode: event.exitCode,
       raw: event,
@@ -435,7 +453,7 @@ function normalizeSidecarFinal(event: Extract<SidecarChatStreamEvent, { type: 'f
   return {
     type: 'final',
     ok: event.ok,
-    content: event.output || event.content || event.message || '',
+    content: event.content || event.output || event.message || '',
     runtimeType: event.runtimeType,
     exitCode: event.exitCode,
     planSteps: event.planSteps,

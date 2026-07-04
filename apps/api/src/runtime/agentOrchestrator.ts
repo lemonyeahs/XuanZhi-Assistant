@@ -257,6 +257,13 @@ export function createAgentOrchestrator(input: {
     ];
   }
 
+  function humanizeRuntimeError(message: string) {
+    if (/timeout|aborted|abort|request was aborted/i.test(message)) {
+      return 'Agent 响应超时或被模型服务中断。已保留能够获取到的执行结果；你可以重试，或把任务拆成更短的问题。';
+    }
+    return message || 'Agent 运行失败，请稍后重试。';
+  }
+
   async function ensureAgentRuntimeReady(input: {
     task: Task;
     agentId: string;
@@ -465,6 +472,10 @@ export function createAgentOrchestrator(input: {
       },
     });
 
+    let assistantContent = '';
+    let planSteps: MessagePlanStep[] = [];
+    let toolCalls: MessageToolCall[] = [];
+
     try {
       const readyAgent = await ensureAgentRuntimeReady({
         task,
@@ -499,9 +510,6 @@ export function createAgentOrchestrator(input: {
         });
       }).catch(() => undefined);
 
-      let assistantContent = '';
-      let planSteps: MessagePlanStep[] = [];
-      let toolCalls: MessageToolCall[] = [];
       const result = await client.chat(
         {
           message: content,
@@ -542,15 +550,22 @@ export function createAgentOrchestrator(input: {
       publishTaskStatus(task, 'completed');
       store.updateAgentStatus(agent.id, 'idle');
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const message = humanizeRuntimeError(rawMessage);
+      const hasPartialResult = Boolean(assistantContent.trim() || toolCalls.length || planSteps.some((step) => step.status === 'done'));
       updateAssistantMessage(task, assistantMessage.id, {
-        content: message,
-        status: 'failed',
-        planSteps: [
-          { id: 'sidecar-prepare', text: 'Agent runtime preparation completed', status: 'done' },
-          { id: 'sidecar-start', text: 'Agent runtime health check completed', status: 'done' },
-          { id: 'sidecar-runtime', text: 'Agent container execution failed', status: 'error' },
-        ],
+        content: hasPartialResult
+          ? `${assistantContent.trim() || 'Agent 已执行部分步骤，但没有返回完整文本。'}\n\n（${message}）`
+          : message,
+        status: hasPartialResult ? 'completed' : 'failed',
+        planSteps: hasPartialResult
+          ? finalizeRuntimePlanSteps(planSteps.length ? planSteps : buildRuntimePlanSteps('done', 'Agent execution was interrupted after partial progress'))
+          : [
+              { id: 'sidecar-prepare', text: 'Agent runtime preparation completed', status: 'done' },
+              { id: 'sidecar-start', text: 'Agent runtime health check completed', status: 'done' },
+              { id: 'sidecar-runtime', text: 'Agent container execution failed', status: 'error' },
+            ],
+        toolCalls: toolCalls.length ? finalizeRuntimeToolCalls(toolCalls, hasPartialResult ? 'done' : 'error') : undefined,
       });
       publishEvent(task, {
         type: 'runtime.sidecar.failed',
@@ -558,9 +573,11 @@ export function createAgentOrchestrator(input: {
         status: 'error',
         message,
       });
-      publishTaskStatus(task, 'failed');
-      store.updateAgentStatus(agent.id, 'error');
-      throw error;
+      publishTaskStatus(task, hasPartialResult ? 'completed' : 'failed');
+      store.updateAgentStatus(agent.id, hasPartialResult ? 'idle' : 'error');
+      if (!hasPartialResult) {
+        throw error;
+      }
     }
   }
 
