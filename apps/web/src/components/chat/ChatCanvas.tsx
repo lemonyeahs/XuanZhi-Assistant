@@ -107,17 +107,34 @@ function groupFilesByAssistantMessage(messages: Message[], files: FileAsset[]) {
   return grouped;
 }
 
+function groupSystemMessagesByAssistant(messages: Message[]) {
+  const grouped = new Map<string, Message[]>();
+
+  messages.forEach((message, index) => {
+    if (message.role !== 'system') return;
+    const nextAssistant = messages.slice(index + 1).find((candidate) => candidate.role === 'assistant');
+    const previousAssistant = [...messages.slice(0, index)].reverse().find((candidate) => candidate.role === 'assistant');
+    const owner = nextAssistant ?? previousAssistant;
+    if (!owner) return;
+    grouped.set(owner.id, [...(grouped.get(owner.id) ?? []), message]);
+  });
+
+  return grouped;
+}
+
 export function ChatCanvas({ files = [], messages, renderKey, onCopyMessage, onEditMessage }: ChatCanvasProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const bottomAnchorRef = useRef<HTMLDivElement>(null);
   const isPinnedToBottomRef = useRef(true);
+  const visibleMessages = useMemo(() => messages.filter((message) => message.role !== 'system'), [messages]);
+  const systemMessagesByAssistant = useMemo(() => groupSystemMessagesByAssistant(messages), [messages]);
   const filesByAssistantMessage = useMemo(
-    () => groupFilesByAssistantMessage(messages, files),
-    [files, messages],
+    () => groupFilesByAssistantMessage(visibleMessages, files),
+    [files, visibleMessages],
   );
   const messageItems = useMemo(
     () =>
-      messages.map((message) => {
+      visibleMessages.map((message) => {
         const normalized = message.role === 'assistant' ? normalizeAgentMessage(message) : undefined;
 
         return {
@@ -128,6 +145,7 @@ export function ChatCanvas({ files = [], messages, renderKey, onCopyMessage, onE
               <>
                 <AssistantMessageContent message={message}
                   key={`${message.id}:${renderKey}`}
+                  contextRecords={systemMessagesByAssistant.get(message.id) ?? []}
                   normalized={normalized}
                 />
               </>
@@ -145,7 +163,7 @@ export function ChatCanvas({ files = [], messages, renderKey, onCopyMessage, onE
           footerPlacement: message.role === 'user' ? ('outer-end' as const) : ('outer-start' as const),
         };
       }),
-    [messages, onCopyMessage, onEditMessage, renderKey],
+    [onCopyMessage, onEditMessage, renderKey, systemMessagesByAssistant, visibleMessages],
   );
   const bubbleItems = useMemo(
     () =>
@@ -166,7 +184,7 @@ export function ChatCanvas({ files = [], messages, renderKey, onCopyMessage, onE
     [filesByAssistantMessage, messageItems],
   );
   const messageScrollKey = useMemo(
-    () => messages
+    () => visibleMessages
       .map((message) => [
         message.id,
         message.status ?? '',
@@ -174,9 +192,10 @@ export function ChatCanvas({ files = [], messages, renderKey, onCopyMessage, onE
         message.planSteps?.length ?? 0,
         message.toolCalls?.map((toolCall) => `${toolCall.id}:${toolCall.status}:${toolCall.result?.length ?? 0}`).join(',') ?? '',
       ].join(':'))
+      .concat(messages.filter((message) => message.role === 'system').map((message) => `${message.id}:${message.content.length}`))
       .concat(files.map((file) => `${file.id}:${file.messageId ?? ''}:${file.updatedAt}`).join('|'))
       .join('|'),
-    [files, messages],
+    [files, messages, visibleMessages],
   );
 
   const findScrollParent = useCallback((node: HTMLElement | null): HTMLElement | Window => {

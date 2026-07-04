@@ -284,9 +284,12 @@ test('assistant execution details are normalized into user-facing message sectio
   assert.match(assistantMessage, /<CodeCard/, 'expected code block section');
   assert.match(assistantMessage, /<RunResult/, 'expected run result section');
 
-  assert.match(executionSummary, /已完成 \{completedCount\} 个步骤/, 'expected collapsed standard summary text');
-  assert.match(executionSummary, /正在执行第 \{runningIndex \+ 1\} \/ \{steps\.length\} 个步骤/, 'expected running summary text');
-  assert.match(executionSummary, /执行失败，已完成 \{completedCount\} \/ \{steps\.length\} 个步骤/, 'expected error summary text');
+  assert.match(executionSummary, /执行轨迹/, 'expected execution details to use a clear trace title');
+  assert.match(executionSummary, /已完成 \$\{completedCount\} 个步骤/, 'expected collapsed standard summary text');
+  assert.match(executionSummary, /正在执行第 \$\{runningIndex \+ 1\} \/ \$\{steps\.length\} 步/, 'expected running summary text');
+  assert.match(executionSummary, /执行受阻，已完成 \$\{completedCount\} \/ \$\{steps\.length\} 步/, 'expected error summary text');
+  assert.match(executionSummary, /agent-execution-metrics/, 'expected execution details to expose compact metrics');
+  assert.match(executionSummary, /查看结果/, 'expected tool results to be expandable instead of always visible');
   assert.doesNotMatch(executionSummary, /未知操作完成|write完成|exec完成|exec: command run|Tool output/, 'expected standard UI not to expose raw debug labels');
   assert.match(executionSummary, /mode === 'debug'/, 'expected raw diagnostics to stay behind debug mode');
 
@@ -354,7 +357,13 @@ test('assistant message components rerender when the login token changes', async
   assert.match(chatPanel, /renderKey:\s*string/, 'expected ChatPanel to accept an auth-sensitive render key');
   assert.match(chatPanel, /<ChatCanvas[\s\S]*renderKey=\{renderKey\}/, 'expected ChatPanel to pass the render key through');
   assert.match(chatCanvas, /renderKey:\s*string/, 'expected ChatCanvas to accept an auth-sensitive render key');
-  assert.match(chatCanvas, /\[messages,\s*onCopyMessage,\s*onEditMessage,\s*renderKey\]/, 'expected memoized assistant content to recompute after relogin');
+  assert.match(chatCanvas, /visibleMessages = useMemo\(\(\) => messages\.filter/, 'expected system records to be separated from visible chat messages');
+  assert.match(chatCanvas, /systemMessagesByAssistant = useMemo\(\(\) => groupSystemMessagesByAssistant\(messages\)/, 'expected context records to be grouped by assistant response');
+  assert.match(
+    chatCanvas,
+    /\[onCopyMessage,\s*onEditMessage,\s*renderKey,\s*systemMessagesByAssistant,\s*visibleMessages\]/,
+    'expected memoized assistant content to recompute after relogin and context regrouping',
+  );
 });
 
 test('composer keeps only base input actions without capability toggles', async () => {
