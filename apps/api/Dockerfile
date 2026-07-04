@@ -41,6 +41,7 @@ RUN corepack pnpm install --frozen-lockfile --prod --filter @xuanzhi/api...
 
 COPY --from=build /app/apps/api/dist apps/api/dist
 COPY --from=build /app/packages/shared/dist packages/shared/dist
+COPY capabilities capabilities
 
 EXPOSE 3000
 

@@ -55,7 +55,7 @@ export function createAppDependencies(config: AppConfig = loadConfig(), options:
       hostRuntime: hostRuntimeService,
       messages: createMessageService(store, stream, orchestrator, sessionService, fileAssetService),
       sessions: sessionService,
-      tasks: createTaskService(store, stream),
+      tasks: createTaskService(store, stream, config),
     },
   };
 }

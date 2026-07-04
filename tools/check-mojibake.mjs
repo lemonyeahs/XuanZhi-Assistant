@@ -24,12 +24,21 @@ const suspiciousCodePoints = new Set([
   0xfffd,
 ]);
 
+const knownChineseMojibakeFragments = [
+  '涓婁笅',
+  '鏂囦欢',
+  '璺緞',
+  '涓嶅瓨',
+  '鏃犳晥',
+];
+
 function hasKnownBadSequence(content) {
   return content.includes('\u00e3\u20ac')
     || content.includes('\u00ef\u00bc')
     || content.includes('\u00e2\u201d')
     || content.includes('\u00e2\u0080')
-    || content.includes('\u00c2\u00b7');
+    || content.includes('\u00c2\u00b7')
+    || knownChineseMojibakeFragments.some((fragment) => content.includes(fragment));
 }
 
 function hasSuspiciousCodePoint(content) {

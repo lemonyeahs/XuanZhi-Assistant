@@ -49,6 +49,45 @@ function uniqueSessionLabel(title: string, taskId: string) {
   return `${title} (${taskId.slice(-8)})`;
 }
 
+function canonicalSessionKey(gatewayAgentId: string, key: string) {
+  return key === 'main' ? `agent:${gatewayAgentId}:main` : `agent:${gatewayAgentId}:${key}`;
+}
+
+function isDuplicateSessionLabelError(error: unknown) {
+  return error instanceof Error && /label already in use/i.test(error.message);
+}
+
+async function findGatewaySession(sessionKey: string) {
+  const payload = await getOpenClawClient().request<{
+    sessions?: Array<{ key?: string; sessionKey?: string }>;
+    items?: Array<{ key?: string; sessionKey?: string }>;
+  }>('sessions.list', { limit: 100 }).catch(() => null);
+  const sessions = payload?.sessions ?? payload?.items ?? [];
+  return sessions.find((session) => session.key === sessionKey || session.sessionKey === sessionKey);
+}
+
+async function ensureGatewaySession(input: { key: string; agentId: string; label: string; parentSessionKey?: string }) {
+  const expectedKey = canonicalSessionKey(input.agentId, input.key);
+  const existing = await findGatewaySession(expectedKey);
+  if (existing) {
+    return { key: expectedKey };
+  }
+
+  try {
+    const created = await getOpenClawClient().request<{ key?: string; sessionKey?: string }>('sessions.create', input);
+    return { key: created.key ?? created.sessionKey ?? expectedKey };
+  } catch (error) {
+    if (!isDuplicateSessionLabelError(error)) {
+      throw error;
+    }
+    const afterConflict = await findGatewaySession(expectedKey);
+    if (afterConflict) {
+      return { key: expectedKey };
+    }
+    throw error;
+  }
+}
+
 function taskFromMainSession(agent: Agent, sessionKey: string, label: string): Task {
   const now = new Date().toISOString();
   return {
@@ -89,7 +128,7 @@ async function ensureMainSession(agent: Agent) {
   if (!agent.gatewayAgentId) {
     throw new Error('OpenClaw Agent is not connected');
   }
-  return getOpenClawClient().request<{ key: string }>('sessions.create', {
+  return ensureGatewaySession({
     key: 'main',
     agentId: agent.gatewayAgentId,
     label: `${agentDisplayName(agent)} 的主对话`,
@@ -987,7 +1026,7 @@ export function registerAgentRoutes(app: FastifyInstance, dependencies: AppDepen
       userInput: title,
       intent: 'general',
     });
-    const session = await getOpenClawClient().request<{ key: string }>('sessions.create', {
+    const session = await ensureGatewaySession({
       key: `task:${task.id}`,
       agentId: gatewayAgent.gatewayAgentId,
       label: uniqueSessionLabel(title, task.id),

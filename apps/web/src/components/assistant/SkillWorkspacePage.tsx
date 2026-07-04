@@ -520,12 +520,6 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
         <button type="button" aria-label="刷新" onClick={() => void refresh()}>
           <Icon name="loader" />
         </button>
-        <button type="button" aria-label="设置">
-          <Icon name="settings" />
-        </button>
-        <button type="button" aria-label="添加">
-          <Icon name="plus" />
-        </button>
       </div>
 
       <div className="skill-workspace-center">
@@ -589,7 +583,7 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
               </div>
             ) : (
               <div className="capability-discover-note">
-                <span><Icon name="bulb" /> 已安装项会显示状态，未安装项可以直接加入当前 Agent。</span>
+                <span><Icon name="bulb" /> 能力来自服务端扫描目录和内置兜底，安装后写入当前 Agent 容器。</span>
                 <strong>{recommendedSkills.length} 个可继续安装</strong>
               </div>
             )}

@@ -58,10 +58,6 @@ openclaw config set gateway.auth.token "${OPENCLAW_GATEWAY_TOKEN:-xuanzhi-sideca
 
 start_gateway() {
   openclaw gateway run \
-    --host 0.0.0.0 \
-    --port "$OPENCLAW_GATEWAY_PORT" \
-    --allow-unconfigured \
-  || exec openclaw gateway run \
     --bind loopback \
     --port "$OPENCLAW_GATEWAY_PORT" \
     --allow-unconfigured

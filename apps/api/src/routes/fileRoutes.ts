@@ -656,17 +656,17 @@ export function registerFileRoutes(app: FastifyInstance, dependencies: AppDepend
     const query = request.query as { inline?: string; path?: string };
     const requestedPath = query.path?.trim();
     if (!requestedPath) {
-      return reply.status(400).send({ message: '鏂囦欢璺緞涓嶈兘涓虹┖' });
+      return reply.status(400).send({ message: '文件路径不能为空' });
     }
 
     const workspace = getTaskWorkspace(task, dependencies);
     if (!workspace) {
-      return reply.status(404).send({ message: 'workspace 涓嶅瓨鍦?' });
+      return reply.status(404).send({ message: 'workspace 不存在' });
     }
 
     const resolvedFile = resolveWorkspaceFile(workspace, requestedPath);
     if (!resolvedFile) {
-      return reply.status(400).send({ message: '鏂囦欢涓嶅瓨鍦ㄦ垨璺緞鏃犳晥' });
+      return reply.status(400).send({ message: '文件不存在或路径无效' });
     }
 
     const filename = basename(resolvedFile.logicalPath);

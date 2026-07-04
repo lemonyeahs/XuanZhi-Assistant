@@ -1,0 +1,11 @@
+{
+  "slug": "meeting-brief-writer",
+  "name": "会议纪要整理",
+  "version": "1.0.0",
+  "category": "productivity",
+  "summary": "把会议录音转写、聊天记录或散乱笔记整理为清晰的纪要、待办和风险清单。",
+  "description": "适合组会、项目例会、需求评审和复盘场景。Agent 会先识别参会角色和议题，再把结论、分歧、待办、负责人和截止时间分开整理。",
+  "tags": ["会议", "纪要", "待办", "复盘"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

@@ -1,4 +1,4 @@
-import type { Agent, MessagePlanStep, MessageToolCall } from '@xuanzhi/shared/protocol';
+import type { Agent, MessagePlanStep, MessageToolCall, SessionInfo, SessionMessage } from '@xuanzhi/shared/protocol';
 import type {
   AgentRuntimeClient,
   RuntimeChatInput,
@@ -114,6 +114,10 @@ export type SidecarSkill = {
   updatedAt?: string;
 };
 
+export type SidecarSession = SessionInfo & {
+  runtimeSessionKey?: string;
+};
+
 export type SidecarInstallSkillInput = {
   slug: string;
   name: string;
@@ -225,6 +229,17 @@ export class SidecarClient implements AgentRuntimeClient {
 
   async listSkills() {
     return this.request<{ ok: boolean; skills: SidecarSkill[] }>('GET', '/agent/skills');
+  }
+
+  async listSessions() {
+    return this.request<{ ok: boolean; sessions: SidecarSession[] }>('GET', '/agent/sessions');
+  }
+
+  async listSessionMessages(sessionKey: string) {
+    return this.request<{ ok: boolean; sessionKey: string; messages: SessionMessage[] }>(
+      'GET',
+      `/agent/sessions/${encodeURIComponent(sessionKey)}/messages`,
+    );
   }
 
   async installSkill(input: SidecarInstallSkillInput) {

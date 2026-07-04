@@ -110,6 +110,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
   const streamCleanupRef = useRef<(() => void) | undefined>(undefined);
   const streamGenerationRef = useRef(0);
   const conversationCreationInFlightRef = useRef(false);
+  const submitInFlightRef = useRef(false);
   const initialMainTaskOpenedRef = useRef(false);
   const agentsRef = useRef<Agent[]>(agents);
 
@@ -379,7 +380,11 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
       if (!question) {
         return;
       }
+      if (submitInFlightRef.current) {
+        return;
+      }
 
+      submitInFlightRef.current = true;
       setInputValue('');
 
       try {
@@ -422,6 +427,8 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
       } catch (error) {
         toast.error(error instanceof Error ? error.message : '发送失败');
         setInputValue(question);
+      } finally {
+        submitInFlightRef.current = false;
       }
     },
     [activeAgentId, activeAgentTasks, activeTaskId, contextFiles, loadTaskSnapshot, openTask, refreshTasks],
@@ -557,11 +564,20 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
         return;
       }
 
-      if (workspaceView === 'file' || workspaceView === 'skills' || workspaceView === 'team') {
+      if (workspace === 'chat') {
+        const activeTask = activeAgentTasks.find((task) => task.id === activeTaskId);
+        if (activeTask && !isMainTask(activeTask)) {
+          setWorkspaceView('chat');
+          return;
+        }
+        if (activeAgentId && activeAgentId !== DEFAULT_AGENT_ID) {
+          void openAgentMainTask(activeAgentId);
+          return;
+        }
         setWorkspaceView('home');
       }
     },
-    [closeStream, currentUser.role, showFileSpace, workspaceView],
+    [activeAgentId, activeAgentTasks, activeTaskId, closeStream, currentUser.role, openAgentMainTask, showFileSpace],
   );
 
   const showAgentCreatePage = useCallback(() => {

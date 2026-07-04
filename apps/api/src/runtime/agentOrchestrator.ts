@@ -371,6 +371,12 @@ export function createAgentOrchestrator(input: {
     if (!current) return next;
     if (next.startsWith(current)) return next;
     if (current.endsWith(next)) return current;
+    const maxOverlap = Math.min(current.length, next.length);
+    for (let size = maxOverlap; size > 0; size -= 1) {
+      if (current.slice(-size) === next.slice(0, size)) {
+        return `${current}${next.slice(size)}`;
+      }
+    }
     return `${current}${next}`;
   }
 

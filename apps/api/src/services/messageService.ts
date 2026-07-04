@@ -6,6 +6,7 @@ import type { AgentOrchestrator } from '../runtime/agentOrchestrator.js';
 import type { FileAssetService } from './fileAssetService.js';
 import { toolCallToPlanStep } from './sessionService.js';
 import type { SessionService } from './sessionService.js';
+import { SidecarClient } from '../runtime/sidecarClient.js';
 
 export function createMessageService(
   store: MemoryStore,
@@ -75,6 +76,40 @@ export function createMessageService(
   function messageTime(message: Message) {
     const parsed = Date.parse(message.createdAt);
     return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function normalizeMessageContent(content: string) {
+    return content.trim().replace(/\s+/g, ' ');
+  }
+
+  function sameContextFiles(left?: string[], right?: string[]) {
+    const normalize = (values?: string[]) => [...(values ?? [])].sort().join('\n');
+    return normalize(left) === normalize(right);
+  }
+
+  function findRecentDuplicateUserMessage(messages: Message[], input: {
+    content: string;
+    contextFileIds?: string[];
+  }) {
+    const normalizedContent = normalizeMessageContent(input.content);
+    const now = Date.now();
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]!;
+      if (message.role !== 'user') continue;
+      const ageMs = now - messageTime(message);
+      if (ageMs > 3_000) return undefined;
+      if (
+        normalizeMessageContent(message.content) === normalizedContent
+        && sameContextFiles(message.contextFileIds, input.contextFileIds)
+      ) {
+        return message;
+      }
+    }
+    return undefined;
+  }
+
+  function hasStreamingAssistant(messages: Message[]) {
+    return messages.some((message) => message.role === 'assistant' && message.status === 'streaming');
   }
 
   function sortMessagesForDisplay(messages: Message[]) {
@@ -274,6 +309,32 @@ export function createMessageService(
     return sortMessagesForDisplay(rewriteParentAliases(merged));
   }
 
+  async function readSidecarSessionMessages(task: Task): Promise<Message[]> {
+    if (!task.sessionKey) return [];
+    const agent = task.agentId ? store.getAgent(task.agentId) : store.getAgentByUserId(task.userId);
+    const client = agent ? SidecarClient.fromAgent(agent) : undefined;
+    if (!agent || !client) return [];
+
+    const runtimeSessionKey = task.sessionKey.replace(/^agent:[^:]+:/, 'agent:main:');
+    try {
+      const result = await client.listSessionMessages(runtimeSessionKey);
+      return (result.messages ?? []).map((message) => ({
+        id: message.id,
+        userId: task.userId,
+        taskId: task.id,
+        role: message.role,
+        content: message.content,
+        parentMessageId: message.parentMessageId,
+        status: 'completed' as const,
+        toolCalls: message.toolCalls,
+        planSteps: message.toolCalls?.length ? message.toolCalls.map((toolCall) => toolCallToPlanStep(toolCall)) : undefined,
+        createdAt: message.createdAt,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   function readOpenClawDiskMessages(task: Task): Message[] {
     if (!sessionService || !task.sessionKey) return [];
 
@@ -322,6 +383,18 @@ export function createMessageService(
     createMessage(task: Task, input: { role?: Message['role']; content: string; contextFileIds?: string[] }) {
       const role = input.role === 'assistant' || input.role === 'system' ? input.role : 'user';
       const previousMessages = mergeMessages(readOpenClawDiskMessages(task), store.listMessages(task.id));
+      if (role === 'user') {
+        const duplicate = findRecentDuplicateUserMessage(previousMessages, {
+          content: input.content,
+          contextFileIds: input.contextFileIds,
+        });
+        if (duplicate) {
+          return duplicate;
+        }
+        if (hasStreamingAssistant(previousMessages)) {
+          throw new Error('Agent 正在回复，请等待当前回复完成后再发送。');
+        }
+      }
       const firstUserMessage = role === 'user' && previousMessages.every((message) => message.role !== 'user');
       const shouldRenameTask = firstUserMessage && isDefaultConversationTitle(task.title);
       const activeTask = shouldRenameTask
@@ -367,11 +440,13 @@ export function createMessageService(
       return message;
     },
 
-    listMessages(taskId: string) {
+    async listMessages(taskId: string) {
       const local = store.listMessages(taskId);
       const task = store.tasks.get(taskId);
       if (!task) return local;
 
+      const sidecarMessages = await readSidecarSessionMessages(task);
+      if (sidecarMessages.length > 0) return mergeMessages(sidecarMessages, local);
       const diskMessages = readOpenClawDiskMessages(task);
       return diskMessages.length > 0 ? mergeMessages(diskMessages, local) : local;
     },

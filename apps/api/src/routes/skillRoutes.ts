@@ -4,7 +4,7 @@ import type { Agent } from '@xuanzhi/shared/protocol';
 import type { AppDependencies } from '../app/dependencies.js';
 import { requireUserAuth } from '../http/taskGuards.js';
 import { SidecarClient } from '../runtime/sidecarClient.js';
-import { getPresetSkill, listPresetSkills, type PresetSkill } from '../skills/presetSkills.js';
+import { getSkillCatalogItem, listSkillCatalog, type SkillCatalogItem } from '../skills/skillCatalog.js';
 
 function parseSkillMarkdown(skillMarkdown: string) {
   const lines = skillMarkdown.replace(/\r\n/g, '\n').split('\n');
@@ -43,7 +43,7 @@ function parseSkillMarkdown(skillMarkdown: string) {
   };
 }
 
-function publicSkill(skill: PresetSkill, options: { includeDetails?: boolean } = {}) {
+function publicSkill(skill: SkillCatalogItem, options: { includeDetails?: boolean } = {}) {
   const { skillMarkdown: _skillMarkdown, ...metadata } = skill;
   if (!options.includeDetails) {
     return metadata;
@@ -78,6 +78,13 @@ async function ensureAgentSidecar(agent: Agent, dependencies: AppDependencies) {
 
   if (runtimeContainers && current.containerName) {
     const status = await dependencies.services.hostRuntime.inspectAgentContainer(current.id);
+    if (!status.exists) {
+      current = await dependencies.services.hostRuntime.prepareAgentContainer(current.id, current.templateId);
+    }
+  }
+
+  if (runtimeContainers && current.containerName) {
+    const status = await dependencies.services.hostRuntime.inspectAgentContainer(current.id);
     if (!status.running) {
       current = await dependencies.services.hostRuntime.startAgentContainer(current.id);
     }
@@ -99,14 +106,14 @@ function handleSkillError(reply: FastifyReply, action: string, error: unknown) {
 export function registerSkillRoutes(app: FastifyInstance, dependencies: AppDependencies) {
   app.get('/api/skills/catalog', async (request) => {
     const query = (request.query as { q?: string }).q;
-    const results = listPresetSkills(query).map((skill) => publicSkill(skill));
+    const results = listSkillCatalog(query).map((skill) => publicSkill(skill));
     const bins = [...new Set(results.map((skill) => skill.category))];
     return { results, bins };
   });
 
   app.get('/api/skills/catalog/:slug', async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const skill = getPresetSkill(slug);
+    const skill = getSkillCatalogItem(slug);
     if (!skill) {
       return reply.status(404).send({ message: '技能不存在' });
     }
@@ -145,7 +152,7 @@ export function registerSkillRoutes(app: FastifyInstance, dependencies: AppDepen
       return reply.status(400).send({ message: '请提供技能 slug' });
     }
 
-    const skill = getPresetSkill(body.slug);
+    const skill = getSkillCatalogItem(body.slug);
     if (!skill) {
       return reply.status(404).send({ message: '技能不存在' });
     }

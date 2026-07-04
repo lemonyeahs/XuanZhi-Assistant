@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, resolve, sep } from 'node:path';
 
@@ -10,7 +10,7 @@ const workspace = process.env.WORKSPACE ?? '/workspace';
 const gatewayUrl = `ws://${process.env.OPENCLAW_GATEWAY_HOST ?? '127.0.0.1'}:${process.env.OPENCLAW_GATEWAY_PORT ?? '18789'}`;
 const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-token';
 const sidecarProtocolVersion = 1;
-const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'skills.install', 'skills.status', 'skills.uninstall', 'model.configure'];
+const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'model.configure'];
 const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
 
 function sendJson(res, statusCode, body) {
@@ -57,6 +57,14 @@ async function writeWorkspaceFile(name, content) {
 
 async function readWorkspaceFile(name) {
   return readFile(workspacePath(name), 'utf8');
+}
+
+async function readWorkspaceJson(name, fallback) {
+  try {
+    return JSON.parse(await readWorkspaceFile(name));
+  } catch {
+    return fallback;
+  }
 }
 
 async function readOpenClawConfig() {
@@ -441,6 +449,49 @@ function translateAgentSessionKey(sessionKey, runtimeAgentId) {
   return `agent:${runtimeAgentId}:${parts.suffix}`;
 }
 
+function sessionKeySuffix(sessionKey, fallback = 'xuanzhi-sidecar') {
+  const parts = splitAgentSessionKey(sessionKey);
+  return parts?.suffix || fallback;
+}
+
+function isDuplicateSessionLabelError(error) {
+  return /label already in use/i.test(String(error?.message || error));
+}
+
+async function findGatewaySession(request, sessionKey) {
+  const payload = await request('sessions.list', { limit: 100 }).catch(() => null);
+  const sessions = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.sessions)
+      ? payload.sessions
+      : Array.isArray(payload?.items)
+        ? payload.items
+        : [];
+  return sessions.find((session) => session?.key === sessionKey || session?.sessionKey === sessionKey);
+}
+
+async function ensureGatewaySession(request, { key, agentId, label, parentSessionKey }) {
+  const expectedKey = key === 'main' ? `agent:${agentId}:main` : `agent:${agentId}:${key}`;
+  const existing = await findGatewaySession(request, expectedKey);
+  if (existing) {
+    return { ...existing, key: expectedKey };
+  }
+
+  try {
+    const created = await request('sessions.create', { key, agentId, label, parentSessionKey });
+    return { ...created, key: created?.key || created?.sessionKey || expectedKey };
+  } catch (error) {
+    if (!isDuplicateSessionLabelError(error)) {
+      throw error;
+    }
+    const afterConflict = await findGatewaySession(request, expectedKey);
+    if (afterConflict) {
+      return { ...afterConflict, key: expectedKey };
+    }
+    throw error;
+  }
+}
+
 async function ensureGatewayRuntimeAgent(request, platformAgentId) {
   const state = await readInitState();
   if (state?.runtimeAgentId) {
@@ -738,6 +789,205 @@ function extractOpenClawText(stdout) {
   return raw;
 }
 
+function runtimeAgentId() {
+  return process.env.OPENCLAW_AGENT_ID || 'main';
+}
+
+function sessionsRoot() {
+  return `/.openclaw/agents/${runtimeAgentId()}/sessions`.replace(/^\/+/, '');
+}
+
+function isoFromOpenClawTime(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return new Date(value).toISOString();
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function sessionTitleFromEntry(key, entry = {}) {
+  const title = entry.title || entry.name || entry.label;
+  if (typeof title === 'string' && title.trim()) return title.trim().slice(0, 80);
+  const suffix = String(key || '').split(':').at(-1);
+  return suffix === 'main' ? '主对话' : `历史会话 ${suffix || ''}`.trim();
+}
+
+function publicSessionFromEntry(key, entry = {}) {
+  const updatedAt = entry.updatedAt ?? entry.lastInteractionAt ?? entry.sessionStartedAt ?? Date.now();
+  const createdAt = entry.sessionStartedAt ?? entry.startedAt ?? updatedAt;
+  return {
+    sessionId: entry.sessionId || key,
+    sessionKey: entry.key || key,
+    runtimeSessionKey: entry.key || key,
+    title: sessionTitleFromEntry(key, entry),
+    status: entry.status || 'completed',
+    parentSessionKey: entry.parentSessionKey,
+    totalTokens: entry.totalTokens,
+    estimatedCostUsd: entry.estimatedCostUsd,
+    runtimeMs: entry.runtimeMs,
+    modelProvider: entry.modelProvider,
+    model: entry.model,
+    createdAt: isoFromOpenClawTime(createdAt),
+    updatedAt: isoFromOpenClawTime(updatedAt),
+  };
+}
+
+async function readSessionIndex() {
+  const index = await readWorkspaceJson(`${sessionsRoot()}/sessions.json`, {});
+  if (!index || typeof index !== 'object') return {};
+  return index;
+}
+
+function extractMessageText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((item) => item && typeof item === 'object' && item.type === 'text' && typeof item.text === 'string')
+    .map((item) => item.text)
+    .join('\n')
+    .trim();
+}
+
+function visibleUserMessage(text) {
+  const marker = '--- USER MESSAGE ---';
+  const index = text.lastIndexOf(marker);
+  if (index < 0) return text.trim();
+  return text.slice(index + marker.length).trim();
+}
+
+function normalizeSessionRole(role) {
+  return role === 'user' || role === 'assistant' ? role : 'system';
+}
+
+function parseSessionJsonl(text) {
+  const messages = [];
+  let assistantTurn = null;
+  let lastUserId;
+
+  const flushAssistant = () => {
+    if (!assistantTurn) return;
+    if (assistantTurn.content.trim() || assistantTurn.toolCalls?.length) {
+      messages.push({ ...assistantTurn, content: assistantTurn.content.trim() });
+    }
+    assistantTurn = null;
+  };
+
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    if (!line.trim()) continue;
+    let raw;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (raw.type && raw.type !== 'message') continue;
+    const role = raw.message?.role ?? raw.role;
+    const content = raw.message?.content ?? raw.content;
+    const createdAt = isoFromOpenClawTime(raw.timestamp);
+
+    if (role === 'user') {
+      flushAssistant();
+      const textContent = visibleUserMessage(extractMessageText(content));
+      if (!textContent) continue;
+      const id = raw.id || `session-user-${index}`;
+      messages.push({
+        id,
+        role: 'user',
+        content: textContent,
+        parentMessageId: raw.parentId,
+        createdAt,
+      });
+      lastUserId = id;
+      continue;
+    }
+
+    if (role === 'assistant') {
+      const textContent = extractMessageText(content);
+      const toolCalls = Array.isArray(content)
+        ? content
+            .filter((item) => item?.type === 'toolCall' && typeof item.id === 'string')
+            .map((item) => ({
+              id: item.id,
+              name: item.name || 'tool',
+              arguments: item.arguments,
+              status: 'done',
+            }))
+        : [];
+      if (!textContent && toolCalls.length === 0) continue;
+      if (!assistantTurn) {
+        assistantTurn = {
+          id: raw.id || `session-assistant-${index}`,
+          role: 'assistant',
+          content: '',
+          parentMessageId: raw.parentId ?? lastUserId,
+          createdAt,
+          toolCalls: [],
+        };
+      }
+      if (textContent) {
+        assistantTurn.content = [assistantTurn.content, textContent].filter(Boolean).join('\n\n');
+      }
+      if (toolCalls.length) {
+        assistantTurn.toolCalls = [...(assistantTurn.toolCalls ?? []), ...toolCalls];
+      }
+      continue;
+    }
+
+    if (role) {
+      const textContent = extractMessageText(content);
+      if (!textContent) continue;
+      flushAssistant();
+      messages.push({
+        id: raw.id || `session-message-${index}`,
+        role: normalizeSessionRole(role),
+        content: textContent,
+        parentMessageId: raw.parentId,
+        createdAt,
+      });
+    }
+  }
+
+  flushAssistant();
+  return messages;
+}
+
+async function listSessions() {
+  const index = await readSessionIndex();
+  const indexed = Object.entries(index)
+    .filter(([, entry]) => entry && typeof entry === 'object')
+    .map(([key, entry]) => publicSessionFromEntry(key, entry));
+
+  if (indexed.length > 0) {
+    return indexed.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  const root = sessionsRoot();
+  const files = await readdir(workspacePath(root)).catch(() => []);
+  return files
+    .filter((file) => file.endsWith('.jsonl') && !file.endsWith('.trajectory.jsonl'))
+    .map((file) => {
+      const sessionId = file.replace(/\.jsonl$/, '');
+      return publicSessionFromEntry(sessionId, { sessionId, key: sessionId });
+    })
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+}
+
+async function readSessionMessagesByKey(sessionKeyOrId) {
+  const key = String(sessionKeyOrId || '').trim();
+  if (!key) throw new Error('session key is required');
+  const index = await readSessionIndex();
+  const direct = index[key];
+  const entry = direct || Object.values(index).find((item) => (
+    item?.key === key || item?.sessionId === key
+  ));
+  const sessionId = entry?.sessionId || key;
+  const text = await readWorkspaceFile(`${sessionsRoot()}/${sessionId}.jsonl`).catch(() => '');
+  return text ? parseSessionJsonl(text) : [];
+}
+
 function parseOpenClawChunk(chunkText) {
   const text = chunkText.toString('utf8');
   const trimmed = text.trim();
@@ -923,6 +1173,7 @@ async function runGatewayChatStream(message, options, res) {
   let accumulatedText = '';
   let finalReceived = false;
   let closed = false;
+  let activeSessionKey = requestedSessionKey;
 
   const close = () => {
     if (closed) return;
@@ -970,7 +1221,7 @@ async function runGatewayChatStream(message, options, res) {
       }
 
       const payload = frame.payload || {};
-      if (isDifferentSessionEvent(payload, requestedSessionKey)) return;
+      if (isDifferentSessionEvent(payload, activeSessionKey)) return;
 
       if (frame.event === 'chat') {
         if (payload.state === 'delta') {
@@ -1058,20 +1309,21 @@ async function runGatewayChatStream(message, options, res) {
 
   const runtimeAgentId = await ensureGatewayRuntimeAgent(request, platformAgentId);
   const runtimeSessionKey = translateAgentSessionKey(requestedSessionKey, runtimeAgentId);
+  activeSessionKey = runtimeSessionKey || `agent:${runtimeAgentId}:xuanzhi-sidecar`;
 
-  const mainSession = await request('sessions.create', {
+  const mainSession = await ensureGatewaySession(request, {
     key: 'main',
     agentId: runtimeAgentId,
     label: 'Xuanzhi sidecar main session',
   });
-  const sessionKey = runtimeSessionKey || `agent:${runtimeAgentId}:xuanzhi-sidecar`;
-  const taskSession = await request('sessions.create', {
-    key: sessionKey,
+  const taskSession = await ensureGatewaySession(request, {
+    key: sessionKeySuffix(activeSessionKey),
     agentId: runtimeAgentId,
     label: 'Xuanzhi sidecar chat',
     parentSessionKey: mainSession?.key,
   });
-  const resolvedSessionKey = taskSession?.key || sessionKey;
+  const resolvedSessionKey = taskSession?.key || activeSessionKey;
+  activeSessionKey = resolvedSessionKey;
 
   sendStreamEvent(res, {
     type: 'status',
@@ -1143,6 +1395,41 @@ async function handle(req, res) {
       modelConfig,
       manifest,
     });
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/agent/sessions') {
+    try {
+      sendJson(res, 200, {
+        ok: true,
+        workspace,
+        sessions: await listSessions(),
+      });
+    } catch (error) {
+      sendJson(res, 500, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname.startsWith('/agent/sessions/') && url.pathname.endsWith('/messages')) {
+    try {
+      const encoded = url.pathname.slice('/agent/sessions/'.length, -'/messages'.length);
+      const sessionKey = decodeURIComponent(encoded);
+      sendJson(res, 200, {
+        ok: true,
+        workspace,
+        sessionKey,
+        messages: await readSessionMessagesByKey(sessionKey),
+      });
+    } catch (error) {
+      sendJson(res, 500, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     return;
   }
 

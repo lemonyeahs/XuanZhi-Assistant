@@ -99,6 +99,48 @@ function uniqueSessionLabel(title: string, taskId: string) {
 
 // ── Text merge (Gateway sends deltas, not full text) ──
 
+function canonicalSessionKey(gatewayAgentId: string, key: string) {
+  return key === 'main' ? `agent:${gatewayAgentId}:main` : `agent:${gatewayAgentId}:${key}`;
+}
+
+function isDuplicateSessionLabelError(error: unknown) {
+  return error instanceof Error && /label already in use/i.test(error.message);
+}
+
+async function findGatewaySession(client: ReturnType<typeof getOpenClawClient>, sessionKey: string) {
+  const payload = await client.request<{
+    sessions?: Array<{ key?: string; sessionKey?: string }>;
+    items?: Array<{ key?: string; sessionKey?: string }>;
+  }>('sessions.list', { limit: 100 }).catch(() => null);
+  const sessions = payload?.sessions ?? payload?.items ?? [];
+  return sessions.find((session) => session.key === sessionKey || session.sessionKey === sessionKey);
+}
+
+async function ensureGatewaySession(
+  client: ReturnType<typeof getOpenClawClient>,
+  input: { key: string; agentId: string; label: string; parentSessionKey?: string },
+) {
+  const expectedKey = canonicalSessionKey(input.agentId, input.key);
+  const existing = await findGatewaySession(client, expectedKey);
+  if (existing) {
+    return { key: expectedKey };
+  }
+
+  try {
+    const created = await client.request<{ key?: string; sessionKey?: string }>('sessions.create', input);
+    return { key: created.key ?? created.sessionKey ?? expectedKey };
+  } catch (error) {
+    if (!isDuplicateSessionLabelError(error)) {
+      throw error;
+    }
+    const afterConflict = await findGatewaySession(client, expectedKey);
+    if (afterConflict) {
+      return { key: expectedKey };
+    }
+    throw error;
+  }
+}
+
 function mergeStreamText(current: string, incoming: string): string {
   if (!incoming) return current;
   if (!current) return incoming;
@@ -640,7 +682,7 @@ async function ensureSession(
 
   // Create/reuse main session. Using key "main" — the Gateway resolves it to
   // "agent:{gatewayAgentId}:main" and returns the canonical key in the response.
-  const mainResult = await client.request<{ key: string }>('sessions.create', {
+  const mainResult = await ensureGatewaySession(client, {
     key: 'main',
     agentId: gatewayAgentId,
     label: `${getAgentDisplayName(agent)} 的主对话`,
@@ -649,7 +691,7 @@ async function ensureSession(
   // Task child session: linked to main via the canonical parentSessionKey
   // (must use the full "agent:{gatewayAgentId}:{rest}" format for lookup to work)
   const taskSessionKey = `task:${task.id}`;
-  const session = await client.request<{ key: string }>('sessions.create', {
+  const session = await ensureGatewaySession(client, {
     key: taskSessionKey,
     agentId: gatewayAgentId,
     label: uniqueSessionLabel(task.title || task.userInput.slice(0, 50), task.id),

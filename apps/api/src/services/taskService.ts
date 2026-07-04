@@ -1,7 +1,9 @@
 ﻿import type { Agent, Task, TaskIntent, TaskStatus } from '@xuanzhi/shared/protocol';
 
+import type { AppConfig } from '../config/env.js';
 import type { MemoryStore } from '../repositories/memoryStore.js';
 import type { StreamHub } from '../realtime/streamHub.js';
+import { SidecarClient, type SidecarSession } from '../runtime/sidecarClient.js';
 import { listOpenClawAgents, listOpenClawSessions, type OpenClawSessionRow } from '../agents/openclawNative.js';
 
 function titleFromInput(userInput: string) {
@@ -45,7 +47,7 @@ export function mergeLocalAndSessionTask(localTask: Task | undefined, sessionTas
   };
 }
 
-export function createTaskService(store: MemoryStore, stream: StreamHub) {
+export function createTaskService(store: MemoryStore, stream: StreamHub, config?: AppConfig) {
 
   function sessionBelongsToAgent(session: OpenClawSessionRow, agent: Agent) {
     const key = getSessionKey(session);
@@ -116,6 +118,55 @@ export function createTaskService(store: MemoryStore, stream: StreamHub) {
     };
   }
 
+  function sidecarClientForAgent(agent: Agent) {
+    return SidecarClient.fromAgent(
+      agent,
+      config?.runtime.sidecarUrl,
+      config?.runtime.sidecarRequestTimeoutMs,
+    );
+  }
+
+  function platformSessionKeyFromSidecar(sessionKey: string, agent: Agent) {
+    return sessionKey.replace(/^agent:main:/, `agent:${agent.id}:`);
+  }
+
+  function taskFromSidecarSession(session: SidecarSession, agent: Agent): Task {
+    const platformSessionKey = platformSessionKeyFromSidecar(session.sessionKey, agent);
+    const isMain = platformSessionKey.endsWith(':main');
+    const title = isMain
+      ? `${agent.profile?.agentName || agent.name} 的主对话`
+      : stripInternalSessionLabel(session.title?.trim() || `历史会话 ${session.sessionId.slice(0, 8)}`);
+    return {
+      id: `session_${platformSessionKey.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 96)}`,
+      userId: agent.userId,
+      agentId: agent.id,
+      sessionKey: platformSessionKey,
+      title: title.slice(0, 80),
+      userInput: title,
+      intent: 'general',
+      status: session.status === 'running' ? 'running' : 'completed',
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+    };
+  }
+
+  async function listSidecarSessionTasksForUser(userId: string) {
+    const agents = store.listAgentsByUserId(userId);
+    const taskGroups = await Promise.all(
+      agents.map(async (agent) => {
+        const client = sidecarClientForAgent(agent);
+        if (!client) return [];
+        try {
+          const result = await client.listSessions();
+          return (result.sessions ?? []).map((session) => taskFromSidecarSession(session, agent));
+        } catch {
+          return [];
+        }
+      }),
+    );
+    return taskGroups.flat().filter((task) => task.sessionKey);
+  }
+
   async function listSessionTasksForUser(userId: string) {
     const localAgents = store.listAgentsByUserId(userId);
     const openClawAgents = await listOpenClawAgents().catch(() => []);
@@ -165,7 +216,11 @@ export function createTaskService(store: MemoryStore, stream: StreamHub) {
 
     async listTasksForUser(userId: string) {
       const localTasks = store.listTasksForUser(userId);
-      const sessionTasks = await listSessionTasksForUser(userId);
+      const [gatewaySessionTasks, sidecarSessionTasks] = await Promise.all([
+        listSessionTasksForUser(userId),
+        listSidecarSessionTasksForUser(userId),
+      ]);
+      const sessionTasks = [...gatewaySessionTasks, ...sidecarSessionTasks];
       sessionTasks.forEach((task) => store.upsertTask(task));
       const merged = new Map<string, Task>();
       localTasks.forEach((task) => {

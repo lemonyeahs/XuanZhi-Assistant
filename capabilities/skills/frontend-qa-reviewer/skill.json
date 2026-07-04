@@ -1,0 +1,11 @@
+{
+  "slug": "frontend-qa-reviewer",
+  "name": "前端体验检查",
+  "version": "1.0.0",
+  "category": "development",
+  "summary": "检查界面里的重复入口、遮挡、文案不一致、移动端溢出和状态反馈缺失。",
+  "description": "用于前端页面交付前的体验审查。Agent 会从信息架构、视觉层级、状态反馈、可访问性和响应式稳定性几个角度给出问题清单。",
+  "tags": ["前端", "UI", "体验", "测试"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}
