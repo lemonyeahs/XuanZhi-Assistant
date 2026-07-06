@@ -731,6 +731,72 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     }
   });
 
+  it('merges overlapping cumulative sidecar deltas without duplicating text', async () => {
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/agent/status')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      if (url.endsWith('/agent/chat/stream')) {
+        JSON.parse(String(init?.body ?? '{}'));
+        const stream = new ReadableStream({
+          start(controller) {
+            const encoder = new TextEncoder();
+            controller.enqueue(encoder.encode('{"type":"status","status":"running","text":"OpenClaw Gateway event stream connected"}\n'));
+            controller.enqueue(encoder.encode('{"type":"delta","content":"alpha beta"}\n'));
+            controller.enqueue(encoder.encode('{"type":"delta","content":"beta gamma"}\n'));
+            controller.enqueue(encoder.encode('{"type":"delta","content":"gamma delta"}\n'));
+            controller.enqueue(encoder.encode('{"type":"final","ok":true,"runtimeType":"openclaw","content":"","exitCode":0}\n'));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const sidecarApp = buildApp(testAppConfig({
+      runtime: {
+        defaultType: 'legacy-openclaw',
+        sidecarUrl: 'http://sidecar.local',
+        sidecarRequestTimeoutMs: 5_000,
+      },
+    }));
+    await sidecarApp.ready();
+
+    try {
+      const userA = await login(sidecarApp, 'alice');
+      const mainResponse = await sidecarApp.inject({
+        method: 'POST',
+        url: `/api/agents/${userA.agent?.id}/main-task`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+      const task = mainResponse.json<Task>();
+
+      await sendUserMessage(sidecarApp, userA.token, task.id, task.userInput);
+
+      await waitForCondition(async () => {
+        const taskResponse = await sidecarApp.inject({
+          method: 'GET',
+          url: `/api/tasks/${task.id}`,
+          headers: { authorization: `Bearer ${userA.token}` },
+        });
+        expect(taskResponse.json<Task>().status).toBe('completed');
+      });
+
+      const messagesResponse = await sidecarApp.inject({
+        method: 'GET',
+        url: `/api/tasks/${task.id}/messages`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+      const assistantMessage = messagesResponse.json<Message[]>().find((message) => message.role === 'assistant');
+
+      expect(assistantMessage?.content).toBe('alpha beta gamma delta');
+    } finally {
+      await sidecarApp.close();
+    }
+  });
+
   it('routes an agent with a bound dedicated container to its own sidecar instead of the shared sidecar', async () => {
     const requests: Array<{ url: string; body?: { agentId?: string; sessionKey?: string } }> = [];
     globalThis.fetch = vi.fn(async (input, init) => {
@@ -2514,6 +2580,122 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     });
     expect(response.json()).not.toHaveProperty('skillMarkdown');
     expect(gateway.calls.some((call) => call.method.startsWith('skills.'))).toBe(false);
+  });
+
+  it('scans plugin and tool extension folders for capability registration', async () => {
+    const userA = await login(app, 'alice');
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/capabilities/extensions',
+      headers: { authorization: `Bearer ${userA.token}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json<{ results: Array<{ kind: string; slug: string; description: string }> }>().results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'plugin', slug: 'workspace-artifacts' }),
+        expect.objectContaining({ kind: 'tool', slug: 'mail-connector' }),
+      ]),
+    );
+  });
+
+  it('registers plugin and tool extensions into the owning agent sidecar', async () => {
+    const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      requests.push({ url, body });
+      if (url.endsWith('/agent/extensions')) {
+        return new Response(JSON.stringify({ ok: true, extensions: [] }), { status: 200 });
+      }
+      if (url.endsWith('/agent/extensions/register')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          registered: body,
+          extensions: [body],
+        }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const extensionApp = buildApp(testAppConfig({
+      features: {
+        pwa: false,
+        desktopShell: false,
+        runtimeContainers: false,
+      },
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://sidecar.test',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: false,
+      },
+    }));
+    await extensionApp.ready();
+
+    try {
+      const userA = await login(extensionApp, 'alice');
+      const response = await extensionApp.inject({
+        method: 'POST',
+        url: `/api/agents/${userA.agent?.id}/extensions/register`,
+        headers: { authorization: `Bearer ${userA.token}` },
+        payload: { kind: 'tool', slug: 'mail-connector' },
+      });
+
+      expect(response.statusCode).toBe(201);
+      expect(requests.find((request) => request.url.endsWith('/agent/extensions/register'))?.body).toMatchObject({
+        kind: 'tool',
+        slug: 'mail-connector',
+        name: '邮箱连接器',
+      });
+    } finally {
+      await extensionApp.close();
+    }
+  });
+
+  it('treats older sidecars without extension endpoints as unsupported instead of fatal', async () => {
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/agent/extensions')) {
+        return new Response(JSON.stringify({ ok: false, error: 'not found' }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const extensionApp = buildApp(testAppConfig({
+      features: {
+        pwa: false,
+        desktopShell: false,
+        runtimeContainers: false,
+      },
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://old-sidecar.test',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: false,
+      },
+    }));
+    await extensionApp.ready();
+
+    try {
+      const userA = await login(extensionApp, 'alice');
+      const response = await extensionApp.inject({
+        method: 'GET',
+        url: `/api/agents/${userA.agent?.id}/extensions`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        ok: false,
+        unsupported: true,
+        extensions: [],
+      });
+    } finally {
+      await extensionApp.close();
+    }
   });
 
   it('installs preset skills into the owning agent sidecar and starts an unprepared container', async () => {

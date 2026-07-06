@@ -1,0 +1,9 @@
+{
+  "slug": "mail-connector",
+  "name": "邮箱连接器",
+  "version": "0.1.0",
+  "summary": "为邮件读取、搜索和发送确认提供工具配置入口。",
+  "description": "预留给后续 OAuth、应用专用密码或 IMAP/SMTP 连接器使用。发送邮件前必须经过用户确认。",
+  "tags": ["邮箱", "OAuth", "确认发送"],
+  "entry": "mail.read,mail.search,mail.send"
+}

@@ -378,13 +378,43 @@ export function createAgentOrchestrator(input: {
     if (!current) return next;
     if (next.startsWith(current)) return next;
     if (current.endsWith(next)) return current;
+    if (current.includes(next)) return current;
+
+    const normalizedCurrent = current.trim();
+    const normalizedNext = next.trim();
+    if (normalizedCurrent && normalizedNext) {
+      if (normalizedNext.startsWith(normalizedCurrent)) {
+        return next;
+      }
+      if (normalizedCurrent.endsWith(normalizedNext) || normalizedCurrent.includes(normalizedNext)) {
+        return current;
+      }
+    }
+
     const maxOverlap = Math.min(current.length, next.length);
     for (let size = maxOverlap; size > 0; size -= 1) {
       if (current.slice(-size) === next.slice(0, size)) {
         return `${current}${next.slice(size)}`;
       }
     }
+
+    const bestSuffixOverlap = findLargestNormalizedSuffixOverlap(current, next);
+    if (bestSuffixOverlap > 0) {
+      return `${current}${next.slice(bestSuffixOverlap)}`;
+    }
+
     return `${current}${next}`;
+  }
+
+  function findLargestNormalizedSuffixOverlap(current: string, next: string) {
+    const maxOverlap = Math.min(current.length, next.length);
+    const minimumUsefulOverlap = 24;
+    for (let size = maxOverlap; size >= minimumUsefulOverlap; size -= 1) {
+      if (current.slice(-size).trim() === next.slice(0, size).trim()) {
+        return size;
+      }
+    }
+    return 0;
   }
 
   function chunkText(text: string) {

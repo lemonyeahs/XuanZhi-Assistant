@@ -10,7 +10,7 @@ const workspace = process.env.WORKSPACE ?? '/workspace';
 const gatewayUrl = `ws://${process.env.OPENCLAW_GATEWAY_HOST ?? '127.0.0.1'}:${process.env.OPENCLAW_GATEWAY_PORT ?? '18789'}`;
 const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-token';
 const sidecarProtocolVersion = 1;
-const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'model.configure'];
+const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'extensions.register', 'extensions.status', 'model.configure'];
 const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
 
 function sendJson(res, statusCode, body) {
@@ -188,6 +188,22 @@ async function writeSkillIndex(index) {
   await writeWorkspaceFile('config/skills.json', JSON.stringify(index, null, 2));
 }
 
+async function readExtensionIndex() {
+  try {
+    const parsed = JSON.parse(await readWorkspaceFile('config/extensions.json'));
+    return {
+      version: 1,
+      extensions: Array.isArray(parsed.extensions) ? parsed.extensions : [],
+    };
+  } catch {
+    return { version: 1, extensions: [] };
+  }
+}
+
+async function writeExtensionIndex(index) {
+  await writeWorkspaceFile('config/extensions.json', JSON.stringify(index, null, 2));
+}
+
 function normalizeSkillForIndex(skill) {
   const slug = safeSkillSlug(skill.slug);
   return {
@@ -198,6 +214,44 @@ function normalizeSkillForIndex(skill) {
     category: String(skill.category || 'general'),
     enabled: skill.enabled !== false,
     installedAt: skill.installedAt || new Date().toISOString(),
+  };
+}
+
+function normalizeExtensionForIndex(extension) {
+  const slug = safeSkillSlug(extension.slug);
+  const kind = String(extension.kind || '').trim();
+  if (kind !== 'plugin' && kind !== 'tool') {
+    throw new Error(`Invalid extension kind: ${extension.kind}`);
+  }
+  return {
+    slug,
+    kind,
+    name: String(extension.name || slug),
+    version: String(extension.version || '1.0.0'),
+    summary: String(extension.summary || ''),
+    description: String(extension.description || ''),
+    tags: Array.isArray(extension.tags) ? extension.tags.map(String) : [],
+    entry: extension.entry ? String(extension.entry) : undefined,
+    enabled: extension.enabled !== false,
+    registeredAt: extension.registeredAt || new Date().toISOString(),
+  };
+}
+
+async function registerExtension(body) {
+  const extension = normalizeExtensionForIndex(body);
+  const index = await readExtensionIndex();
+  const extensions = [
+    ...index.extensions.filter((item) => !(item.kind === extension.kind && item.slug === extension.slug)),
+    extension,
+  ].sort((left, right) => `${left.kind}:${left.slug}`.localeCompare(`${right.kind}:${right.slug}`));
+  await writeExtensionIndex({ version: 1, extensions });
+  return {
+    ok: true,
+    workspace,
+    registered: extension,
+    extensions,
+    configPath: 'config/extensions.json',
+    restartRequired: false,
   };
 }
 
@@ -1065,6 +1119,28 @@ function extractGatewayText(payload) {
   return '';
 }
 
+function mergeGatewayText(current, next) {
+  if (!next) return current || '';
+  if (!current) return next;
+  if (next.startsWith(current)) return next;
+  if (current.endsWith(next) || current.includes(next)) return current;
+
+  const maxOverlap = Math.min(current.length, next.length);
+  for (let size = maxOverlap; size > 0; size -= 1) {
+    if (current.slice(-size) === next.slice(0, size)) {
+      return `${current}${next.slice(size)}`;
+    }
+  }
+
+  for (let size = maxOverlap; size >= 24; size -= 1) {
+    if (current.slice(-size).trim() === next.slice(0, size).trim()) {
+      return `${current}${next.slice(size)}`;
+    }
+  }
+
+  return `${current}${next}`;
+}
+
 function humanizeGatewayError(message) {
   if (/timeout|aborted|abort|request was aborted/i.test(String(message || ''))) {
     return 'Agent 响应超时或被模型服务中断。请重试，或把任务拆成更短的问题。';
@@ -1234,7 +1310,7 @@ async function runGatewayChatStream(message, options, res) {
         if (payload.state === 'delta') {
           const text = extractGatewayText(payload);
           if (text) {
-            accumulatedText = text.startsWith(accumulatedText) ? text : `${accumulatedText}${text}`;
+            accumulatedText = mergeGatewayText(accumulatedText, text);
             sendStreamEvent(res, { type: 'delta', content: accumulatedText });
           }
           return;
@@ -1284,7 +1360,7 @@ async function runGatewayChatStream(message, options, res) {
         const event = normalizeGatewayAgentEvent(payload);
         if (!event) return;
         if (event.type === 'delta') {
-          accumulatedText = event.content.startsWith(accumulatedText) ? event.content : `${accumulatedText}${event.content}`;
+          accumulatedText = mergeGatewayText(accumulatedText, event.content);
           sendStreamEvent(res, { ...event, content: accumulatedText });
           return;
         }
@@ -1537,6 +1613,30 @@ async function handle(req, res) {
       workspace,
       skills: index.installed,
     });
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/agent/extensions') {
+    const index = await readExtensionIndex();
+    sendJson(res, 200, {
+      ok: true,
+      workspace,
+      extensions: index.extensions,
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/extensions/register') {
+    try {
+      const body = await readJson(req);
+      const result = await registerExtension(body);
+      sendJson(res, 201, result);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     return;
   }
 

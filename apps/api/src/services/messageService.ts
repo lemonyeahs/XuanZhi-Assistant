@@ -212,6 +212,7 @@ export function createMessageService(
       const orphan = candidateParent ? message : candidate;
       if (!hasRuntimeState(parented)) return false;
       if (!orphan.content.trim()) return false;
+      if (mirrorKey(parented) === mirrorKey(orphan)) return true;
       return withinMirrorWindow(parented, orphan);
     };
     const mergeMirroredMessage = (current: Message, next: Message): Message => {

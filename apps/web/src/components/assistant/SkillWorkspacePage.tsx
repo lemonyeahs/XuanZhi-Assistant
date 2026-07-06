@@ -4,18 +4,25 @@ import type { ReactNode } from 'react';
 import {
   getSkillCatalogItem,
   installAgentSkill,
+  listAgentExtensions,
   listAgentSkills,
+  listCapabilityExtensions,
   listSkillCatalog,
+  registerAgentExtension,
   uninstallAgentSkill,
   updateAgentSkill,
+  type CapabilityExtensionItem,
   type InstalledAgentSkill,
+  type RegisteredAgentExtension,
   type SkillCatalogItem,
 } from '../../services/agentApi';
 import { Button, Empty, Text, toast } from '../ui';
 import { Icon } from '../ui/icons';
 
-type CapabilityTab = 'discover' | 'installed' | 'packs' | 'extensions';
+type CapabilityTab = 'store' | 'packs' | 'mine' | 'sources';
+type StoreKind = 'skills' | 'tools' | 'plugins';
 type SkillAction = 'bundle' | 'install' | 'toggle' | 'uninstall';
+type ExtensionAction = 'register';
 
 type CapabilityBundle = {
   id: string;
@@ -65,33 +72,49 @@ const capabilityTabs: Array<{
   key: CapabilityTab;
   label: string;
   summary: string;
-  icon: 'book' | 'check-circle' | 'grid' | 'tool';
+  icon: 'book' | 'check-circle' | 'folder' | 'grid' | 'settings';
 }> = [
   {
-    key: 'discover',
-    label: '发现能力',
-    summary: '浏览可安装的单项技能',
+    key: 'store',
+    label: '商店',
+    summary: '发现资源',
     icon: 'book',
   },
   {
     key: 'packs',
-    label: '任务包',
-    summary: '为复杂任务一键装齐能力',
+    label: '能力包',
+    summary: '一键配置',
     icon: 'grid',
   },
   {
-    key: 'installed',
-    label: '已安装',
-    summary: '查看、停用或卸载当前 Agent 的能力',
+    key: 'mine',
+    label: '我的',
+    summary: '已装能力',
     icon: 'check-circle',
   },
   {
-    key: 'extensions',
-    label: '扩展接口',
-    summary: '后续管理插件、工具和连接器',
-    icon: 'tool',
+    key: 'sources',
+    label: '来源',
+    summary: '扫描与注册',
+    icon: 'settings',
   },
 ];
+
+const storeKinds: Array<{
+  key: StoreKind;
+  label: string;
+}> = [
+  { key: 'skills', label: '技能' },
+  { key: 'tools', label: '工具' },
+  { key: 'plugins', label: '插件' },
+];
+
+const pageSubtitles: Record<CapabilityTab, string> = {
+  mine: '当前 Agent 已配置能力',
+  packs: '按任务一键配置能力',
+  sources: '管理扫描目录与注册状态',
+  store: '安装技能、工具与插件',
+};
 
 const capabilityBundles: CapabilityBundle[] = [
   {
@@ -163,6 +186,36 @@ function DetailSection({ children, title }: { children: ReactNode; title: string
       <div className="skill-floating-section-body">{children}</div>
     </section>
   );
+}
+
+function extensionKey(extension: Pick<CapabilityExtensionItem, 'kind' | 'slug'>) {
+  return `${extension.kind}:${extension.slug}`;
+}
+
+function upsertByKey<T>(items: T[], next: T | undefined, getKey: (item: T) => string) {
+  if (!next) return items;
+  const nextKey = getKey(next);
+  const found = items.some((item) => getKey(item) === nextKey);
+  return found
+    ? items.map((item) => (getKey(item) === nextKey ? next : item))
+    : [...items, next];
+}
+
+function compactDescription(text: string, maxLength = 30) {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized;
+}
+
+function extensionIconName(extension: Pick<CapabilityExtensionItem, 'kind'>) {
+  return extension.kind === 'plugin' ? 'grid' : 'tool';
+}
+
+function SourceStatusPill({ children, tone = 'muted' }: { children: ReactNode; tone?: 'blue' | 'green' | 'muted' | 'warn' }) {
+  return <span className={`capability-status-pill is-${tone}`}>{children}</span>;
+}
+
+function CapabilityStatePill({ children, tone = 'muted' }: { children: ReactNode; tone?: 'blue' | 'green' | 'muted' | 'warn' }) {
+  return <span className={`capability-state-pill is-${tone}`}><i />{children}</span>;
 }
 
 function SkillDetailOverlay({
@@ -338,59 +391,325 @@ function SkillDetailOverlay({
 
 function CapabilityBundleCard({
   bundle,
+  catalogBySlug,
   busy,
   installedCount,
   total,
   onInstall,
 }: {
   bundle: CapabilityBundle;
+  catalogBySlug: Map<string, SkillCatalogItem>;
   busy: boolean;
   installedCount: number;
   total: number;
   onInstall: () => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const complete = installedCount === total;
+  const missing = total - installedCount;
   return (
-    <article className="capability-bundle-card">
-      <div className="capability-bundle-head">
-        <span className="capability-bundle-icon"><Icon name="grid" /></span>
+    <article className={expanded ? 'capability-bundle-card is-expanded' : 'capability-bundle-card'}>
+      <button className="capability-bundle-main" type="button" onClick={() => setExpanded((open) => !open)}>
+        <span className="capability-bundle-icon"><Icon name={expanded ? 'chevron-down' : 'grid'} /></span>
         <div>
           <h3>{bundle.name}</h3>
-          <p>{bundle.summary}</p>
+          <p>{compactDescription(bundle.summary, 34)}</p>
         </div>
+      </button>
+      <div className="capability-bundle-strip">
+        <CapabilityStatePill tone={complete ? 'green' : 'warn'}>{complete ? '已完成' : `缺 ${missing} 项`}</CapabilityStatePill>
+        <SourceStatusPill>{total} 技能</SourceStatusPill>
+        <SourceStatusPill>{bundle.tools.length} 工具</SourceStatusPill>
       </div>
-      <p className="capability-bundle-description">{bundle.description}</p>
-      <div className="capability-bundle-meter">
-        <span>{installedCount}/{total} 已安装</span>
-        <div><i style={{ width: `${total ? (installedCount / total) * 100 : 0}%` }} /></div>
-      </div>
-      <div className="skill-chip-row">
-        {bundle.tools.slice(0, 5).map((tool) => <span key={tool}>{tool}</span>)}
-      </div>
-      <div className="capability-bundle-instruction">
-        <strong>Agent 使用说明</strong>
-        <p>{bundle.instruction}</p>
+      <div className="capability-bundle-deps">
+        {bundle.skillSlugs.slice(0, 5).map((slug) => {
+          const skill = catalogBySlug.get(slug);
+          return (
+            <span key={slug}>
+              <Icon name={skill ? skillIconName(skill) : 'book'} />
+              {skill?.name ?? slug}
+            </span>
+          );
+        })}
       </div>
       <Button type="primary" loading={busy} disabled={complete && !busy} onClick={onInstall}>
-        {complete ? '已安装完成' : busy ? '正在安装能力组...' : '一键安装能力组'}
+        {complete ? '已完成' : busy ? '配置中...' : '一键配置'}
       </Button>
+      {expanded ? (
+        <div className="capability-bundle-detail">
+          <p>{bundle.description}</p>
+          <div>
+            {bundle.skillSlugs.map((slug) => {
+              const skill = catalogBySlug.get(slug);
+              return (
+                <span key={slug} className={skill ? 'is-known' : ''}>
+                  <Icon name={skill ? skillIconName(skill) : 'book'} />
+                  {skill?.name ?? slug}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
     </article>
   );
 }
 
-export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string }) {
-  const [capabilityTab, setCapabilityTab] = useState<CapabilityTab>('discover');
+function StoreResourceRow({
+  action,
+  busyKey,
+  extension,
+  extensionUnsupported,
+  installed,
+  registered,
+  skill,
+  onInstall,
+  onOpenSkill,
+  onRegister,
+  onToggleSkill,
+}: {
+  action: ExtensionAction | SkillAction | null;
+  busyKey: string | null;
+  extension?: CapabilityExtensionItem;
+  extensionUnsupported?: boolean;
+  installed?: InstalledAgentSkill;
+  registered?: RegisteredAgentExtension;
+  skill?: SkillCatalogItem;
+  onInstall?: (slug: string) => void;
+  onOpenSkill?: (skill: SkillCatalogItem) => void;
+  onRegister?: (extension: CapabilityExtensionItem) => void;
+  onToggleSkill?: (slug: string, enabled: boolean) => void;
+}) {
+  const key = skill?.slug ?? (extension ? extensionKey(extension) : '');
+  const busy = busyKey === key;
+  const enabled = installed?.enabled !== false;
+
+  return (
+    <article className="capability-resource-row">
+      <button
+        className="capability-resource-main"
+        type="button"
+        onClick={() => {
+          if (skill) onOpenSkill?.(skill);
+        }}
+      >
+        <span className={`skill-app-icon ${skill ? `is-${skill.category}` : extension ? `is-${extension.kind}` : ''}`}>
+          <Icon name={skill ? skillIconName(skill) : extension ? extensionIconName(extension) : 'book'} />
+        </span>
+        <span className="capability-resource-copy">
+          <span className="capability-resource-title">
+            <strong>{skill?.name ?? extension?.name}</strong>
+            <Text type="secondary">v{skill?.version ?? extension?.version}</Text>
+          </span>
+          <span>{compactDescription(skill?.description || skill?.summary || extension?.description || extension?.summary || '', 44)}</span>
+        </span>
+      </button>
+      <div className="capability-resource-meta">
+        {skill ? (
+          <SourceStatusPill tone={skill.riskLevel === 'low' ? 'blue' : 'warn'}>{riskLabels[skill.riskLevel]}</SourceStatusPill>
+        ) : extension?.entry ? (
+          <SourceStatusPill>{compactDescription(extension.entry, 18)}</SourceStatusPill>
+        ) : null}
+      </div>
+      <div className="capability-resource-action">
+        {skill ? (
+          installed ? (
+            <button
+              className={enabled ? 'capability-installed-action is-enabled' : 'capability-installed-action is-disabled'}
+              type="button"
+              disabled={busy}
+              onClick={() => onToggleSkill?.(skill.slug, !enabled)}
+            >
+              {busy && action === 'toggle' ? <Icon name="loader" /> : null}
+              {enabled ? '启用中' : '已停用'}
+            </button>
+          ) : (
+            <Button size="small" loading={busy && action === 'install'} onClick={() => onInstall?.(skill.slug)}>
+              安装
+            </Button>
+          )
+        ) : extension ? (
+          registered ? (
+            <CapabilityStatePill tone="green">已注册</CapabilityStatePill>
+          ) : (
+            <Button
+              size="small"
+              loading={busy && action === 'register'}
+              disabled={extensionUnsupported && !busy}
+              onClick={() => onRegister?.(extension)}
+            >
+              {extensionUnsupported ? '需重建' : '注册'}
+            </Button>
+          )
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+function StorePanel({
+  action,
+  busySlug,
+  extensionAction,
+  extensionBusyKey,
+  extensionUnsupported,
+  installedBySlug,
+  loading,
+  onInstall,
+  onOpenSkill,
+  onRegisterExtension,
+  onStoreKindChange,
+  onToggleSkill,
+  registeredByKey,
+  searchedExtensions,
+  searchedSkills,
+  storeKind,
+}: {
+  action: SkillAction | null;
+  busySlug: string | null;
+  extensionAction: ExtensionAction | null;
+  extensionBusyKey: string | null;
+  extensionUnsupported: boolean;
+  installedBySlug: Map<string, InstalledAgentSkill>;
+  loading: boolean;
+  onInstall: (slug: string) => void;
+  onOpenSkill: (skill: SkillCatalogItem) => void;
+  onRegisterExtension: (extension: CapabilityExtensionItem) => void;
+  onStoreKindChange: (kind: StoreKind) => void;
+  onToggleSkill: (slug: string, enabled: boolean) => void;
+  registeredByKey: Map<string, RegisteredAgentExtension>;
+  searchedExtensions: CapabilityExtensionItem[];
+  searchedSkills: SkillCatalogItem[];
+  storeKind: StoreKind;
+}) {
+  const tools = searchedExtensions.filter((extension) => extension.kind === 'tool');
+  const plugins = searchedExtensions.filter((extension) => extension.kind === 'plugin');
+  const shownExtensions = storeKind === 'plugins' ? plugins : tools;
+  const countByKind: Record<StoreKind, number> = {
+    plugins: plugins.length,
+    skills: searchedSkills.length,
+    tools: tools.length,
+  };
+
+  return (
+    <div className="capability-store-panel">
+      <div className="capability-store-controls">
+        <nav className="capability-store-tabs" aria-label="商店资源类型">
+          {storeKinds.map((kind) => (
+            <button
+              className={storeKind === kind.key ? 'is-active' : ''}
+              key={kind.key}
+              type="button"
+              onClick={() => onStoreKindChange(kind.key)}
+            >
+              {kind.label}
+              <span>{countByKind[kind.key]}</span>
+            </button>
+          ))}
+        </nav>
+        <div>
+          <button type="button">全部分类</button>
+          <button type="button">最新</button>
+        </div>
+      </div>
+      <div className="capability-list-toolbar">
+        <span>资源</span>
+        <span>状态</span>
+      </div>
+      <div className="capability-resource-list" aria-busy={loading}>
+        {storeKind === 'skills' ? (
+          searchedSkills.length ? searchedSkills.map((skill) => (
+            <StoreResourceRow
+              action={action}
+              busyKey={busySlug}
+              installed={installedBySlug.get(skill.slug)}
+              key={skill.slug}
+              skill={skill}
+              onInstall={onInstall}
+              onOpenSkill={onOpenSkill}
+              onToggleSkill={onToggleSkill}
+            />
+          )) : <Empty description={loading ? '正在加载技能' : '没有找到技能'} />
+        ) : shownExtensions.length ? shownExtensions.map((extension) => (
+          <StoreResourceRow
+            action={extensionAction}
+            busyKey={extensionBusyKey}
+            extension={extension}
+            extensionUnsupported={extensionUnsupported}
+            key={extensionKey(extension)}
+            registered={registeredByKey.get(extensionKey(extension))}
+            onRegister={onRegisterExtension}
+          />
+        )) : <Empty description={loading ? '正在扫描资源' : '没有找到资源'} />}
+      </div>
+    </div>
+  );
+}
+
+function SourcesPanel({
+  extensions,
+  extensionStatusMessage,
+  extensionUnsupported,
+}: {
+  extensions: CapabilityExtensionItem[];
+  extensionStatusMessage?: string;
+  extensionUnsupported: boolean;
+}) {
+  return (
+    <div className="extension-registry-panel capability-source-panel">
+      <div className="extension-howto-band">
+        <div>
+          <h3>来源</h3>
+          <p><code>capabilities/plugins</code> 放插件，<code>capabilities/tools</code> 放工具。没有清单时会读取 README 标题和首段。</p>
+        </div>
+        <span>{extensionUnsupported ? (extensionStatusMessage || '当前 Agent 容器需重建后才能注册扩展') : <>注册写入 <code>/workspace/config/extensions.json</code></>}</span>
+      </div>
+      <div className="capability-source-list">
+        <article>
+        <span><Icon name="grid" /> 插件目录</span>
+        <code>capabilities/plugins/&lt;slug&gt;/plugin.json</code>
+        <SourceStatusPill tone="blue">{extensions.filter((extension) => extension.kind === 'plugin').length} 项</SourceStatusPill>
+      </article>
+      <article>
+        <span><Icon name="tool" /> 工具目录</span>
+        <code>capabilities/tools/&lt;slug&gt;/tool.json</code>
+        <SourceStatusPill tone="blue">{extensions.filter((extension) => extension.kind === 'tool').length} 项</SourceStatusPill>
+      </article>
+      <article>
+        <span><Icon name="book" /> 技能目录</span>
+        <code>capabilities/skills 或服务端内置技能目录</code>
+        <SourceStatusPill tone="blue">自动扫描</SourceStatusPill>
+      </article>
+      </div>
+    </div>
+  );
+}
+
+export function SkillWorkspacePage({ activeAgentId, activeSection }: { activeAgentId: string; activeSection: CapabilityTab }) {
+  const capabilityTab = activeSection;
+  const [storeKind, setStoreKind] = useState<StoreKind>('skills');
   const [query, setQuery] = useState('');
   const [catalog, setCatalog] = useState<SkillCatalogItem[]>([]);
   const [installed, setInstalled] = useState<InstalledAgentSkill[]>([]);
+  const [extensions, setExtensions] = useState<CapabilityExtensionItem[]>([]);
+  const [registeredExtensions, setRegisteredExtensions] = useState<RegisteredAgentExtension[]>([]);
+  const [extensionUnsupported, setExtensionUnsupported] = useState(false);
+  const [extensionStatusMessage, setExtensionStatusMessage] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [action, setAction] = useState<SkillAction | null>(null);
+  const [extensionBusyKey, setExtensionBusyKey] = useState<string | null>(null);
+  const [extensionAction, setExtensionAction] = useState<ExtensionAction | null>(null);
   const [detail, setDetail] = useState<SkillCatalogItem | null>(null);
 
   const installedBySlug = useMemo(
     () => new Map(installed.map((skill) => [skill.slug, skill])),
     [installed],
+  );
+
+  const registeredExtensionsByKey = useMemo(
+    () => new Map(registeredExtensions.map((extension) => [extensionKey(extension), extension])),
+    [registeredExtensions],
   );
 
   const searchedCatalog = useMemo(() => {
@@ -406,24 +725,63 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
       : catalog;
   }, [catalog, query]);
 
+  const searchedExtensions = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    return normalized
+      ? extensions.filter((extension) => [
+        extension.kind,
+        extension.name,
+        extension.slug,
+        extension.summary,
+        extension.description,
+        extension.entry ?? '',
+        ...extension.tags,
+      ].join('\n').toLowerCase().includes(normalized))
+      : extensions;
+  }, [extensions, query]);
+
   const installedSkills = catalog.filter((skill) => installedBySlug.has(skill.slug));
-  const recommendedSkills = catalog.filter((skill) => !installedBySlug.has(skill.slug));
-  const shownSkills = capabilityTab === 'installed'
-    ? searchedCatalog.filter((skill) => installedBySlug.has(skill.slug))
-    : searchedCatalog;
   const activeTabMeta = capabilityTabs.find((tab) => tab.key === capabilityTab) ?? capabilityTabs[0];
+  const pageTitle = activeTabMeta.label;
+  const catalogBySlug = useMemo(
+    () => new Map(catalog.map((skill) => [skill.slug, skill])),
+    [catalog],
+  );
+  const activeEnabledCount = installed.filter((skill) => skill.enabled !== false).length;
+  const registeredTools = registeredExtensions.filter((extension) => extension.kind === 'tool');
+  const registeredPlugins = registeredExtensions.filter((extension) => extension.kind === 'plugin');
 
   async function refresh() {
     setLoading(true);
     try {
-      const [catalogResult, installedResult] = await Promise.all([
+      const [catalogResult, extensionResult] = await Promise.all([
         listSkillCatalog(query),
-        listAgentSkills(activeAgentId),
+        listCapabilityExtensions(query),
       ]);
       setCatalog(catalogResult.results);
-      setInstalled(installedResult.skills ?? []);
+      setExtensions(extensionResult.results ?? []);
+
+      const [installedResult, registeredResult] = await Promise.allSettled([
+        listAgentSkills(activeAgentId),
+        listAgentExtensions(activeAgentId),
+      ]);
+      if (installedResult.status === 'fulfilled') {
+        setInstalled(installedResult.value.skills ?? []);
+      }
+      if (registeredResult.status === 'fulfilled') {
+        setRegisteredExtensions(registeredResult.value.extensions ?? []);
+        setExtensionUnsupported(Boolean(registeredResult.value.unsupported));
+        setExtensionStatusMessage(registeredResult.value.message);
+      }
+      if (installedResult.status === 'rejected') {
+        toast.warning('当前 Agent 容器技能状态暂时不可读，目录仍可浏览');
+      }
+      if (registeredResult.status === 'rejected') {
+        setExtensionUnsupported(true);
+        setExtensionStatusMessage('当前 Agent 容器扩展状态暂时不可读，目录仍可浏览');
+      }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '加载技能失败');
+      toast.error(error instanceof Error ? error.message : '加载能力配置失败');
     } finally {
       setLoading(false);
     }
@@ -448,7 +806,7 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
     setAction('install');
     try {
       const result = await installAgentSkill(activeAgentId, slug);
-      setInstalled(result.skills ?? [result.installed]);
+      setInstalled((items) => result.skills ?? upsertByKey(items, result.installed, (skill) => skill.slug));
       toast.warning('技能已安装，下一轮对话即可使用');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '安装技能失败');
@@ -471,7 +829,7 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
       for (const slug of missing) {
         setBusySlug(slug);
         const result = await installAgentSkill(activeAgentId, slug);
-        nextInstalled = result.skills ?? [result.installed];
+        nextInstalled = result.skills ?? upsertByKey(nextInstalled, result.installed, (skill) => skill.slug);
         setInstalled(nextInstalled);
       }
       toast.warning(`能力组已安装，跳过 ${slugs.length - missing.length} 个已安装能力`);
@@ -503,7 +861,7 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
     setAction('uninstall');
     try {
       const result = await uninstallAgentSkill(activeAgentId, slug);
-      setInstalled(result.skills ?? []);
+      setInstalled((items) => result.skills ?? items.filter((item) => item.slug !== slug));
       toast.warning('技能已卸载');
       setDetail((current) => (current?.slug === slug ? null : current));
     } catch (error) {
@@ -511,6 +869,31 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
     } finally {
       setBusySlug(null);
       setAction(null);
+    }
+  }
+
+  async function registerExtension(extension: CapabilityExtensionItem) {
+    const key = extensionKey(extension);
+    if (extensionUnsupported) {
+      toast.warning(extensionStatusMessage || '当前 Agent 容器需重建后才能注册扩展');
+      return;
+    }
+    if (registeredExtensionsByKey.has(key)) {
+      toast.warning('这个扩展已经注册到当前 Agent');
+      return;
+    }
+
+    setExtensionBusyKey(key);
+    setExtensionAction('register');
+    try {
+      const result = await registerAgentExtension(activeAgentId, extension);
+      setRegisteredExtensions((items) => result.extensions ?? upsertByKey(items, result.registered, extensionKey));
+      toast.warning('扩展已注册，后续运行时可读取配置');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '注册扩展失败');
+    } finally {
+      setExtensionBusyKey(null);
+      setExtensionAction(null);
     }
   }
 
@@ -526,16 +909,15 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
         <header className="skill-workspace-header">
           <div className="skill-title-row">
             <div>
-              <span className="skill-workspace-kicker">Capabilities</span>
-              <h1>能力中心</h1>
-              <p>为当前 Agent 安装能力、组合任务包，并管理后续可调用的插件与工具。</p>
+              <h1>{pageTitle}</h1>
+              <p>{pageSubtitles[capabilityTab]}</p>
             </div>
           </div>
           <label className="skill-search">
             <Icon name="search" />
             <input
               value={query}
-              placeholder="搜索能力、任务或关键词"
+              placeholder="搜索资源"
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') void refresh();
@@ -544,99 +926,31 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
           </label>
         </header>
 
-        <nav className="capability-mode-grid" aria-label="能力中心导航">
-          {capabilityTabs.map((tab) => (
-            <button
-              className={capabilityTab === tab.key ? 'capability-mode-card is-active' : 'capability-mode-card'}
-              key={tab.key}
-              type="button"
-              onClick={() => setCapabilityTab(tab.key)}
-            >
-              <span className="capability-mode-icon"><Icon name={tab.icon} /></span>
-              <span>
-                <strong>{tab.label}</strong>
-                <small>{tab.summary}</small>
-              </span>
-            </button>
-          ))}
-        </nav>
-
-        <div className="capability-section-bar">
-          <div>
-            <h2>{activeTabMeta.label}</h2>
-            <p>{activeTabMeta.summary}</p>
-          </div>
-          <div className="capability-stat-row" aria-label="能力统计">
-            <span><strong>{catalog.length}</strong> 可用</span>
-            <span><strong>{installedSkills.length}</strong> 已安装</span>
-            <span><strong>{capabilityBundles.length}</strong> 任务包</span>
-          </div>
-        </div>
-
-        {capabilityTab === 'discover' || capabilityTab === 'installed' ? (
-          <>
-            {capabilityTab === 'installed' ? (
-              <div className="my-capability-summary">
-                <span><strong>{installedSkills.length}</strong> 个技能已安装</span>
-                <span><strong>{installed.filter((skill) => skill.enabled !== false).length}</strong> 个正在启用</span>
-                <span><strong>{capabilityBundles.filter((bundle) => bundle.skillSlugs.every((slug) => installedBySlug.has(slug))).length}</strong> 个能力组已完整</span>
-              </div>
-            ) : (
-              <div className="capability-discover-note">
-                <span><Icon name="bulb" /> 能力来自服务端扫描目录和内置兜底，安装后写入当前 Agent 容器。</span>
-                <strong>{recommendedSkills.length} 个可继续安装</strong>
-              </div>
-            )}
-
-            <div className="skill-list" aria-busy={loading}>
-              {shownSkills.length ? shownSkills.map((skill) => {
-                const current = installedBySlug.get(skill.slug);
-                const isInstalled = Boolean(current);
-                const enabled = current?.enabled !== false;
-                const isBusy = busySlug === skill.slug;
-                return (
-                  <article className="skill-list-item" key={skill.slug}>
-                    <button className="skill-list-main" type="button" onClick={() => void openDetail(skill)}>
-                      <span className={`skill-app-icon is-${skill.category}`}>
-                        <Icon name={skillIconName(skill)} />
-                      </span>
-                      <span className="skill-list-copy">
-                        <span className="skill-list-title">
-                          <strong>{skill.name}</strong>
-                          <Text type="secondary">v{skill.version}</Text>
-                        </span>
-                        <span className="skill-list-description">{skill.description || skill.summary}</span>
-                      </span>
-                    </button>
-                    <div className="skill-list-actions">
-                      <span className={`skill-risk is-${skill.riskLevel}`}>{riskLabels[skill.riskLevel]}</span>
-                      {isInstalled ? (
-                        <button
-                          className="skill-list-status"
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void toggle(skill.slug, !enabled)}
-                        >
-                          {isBusy && action === 'toggle' ? <Icon name="loader" /> : <Icon name={enabled ? 'check' : 'circle'} />}
-                        </button>
-                      ) : (
-                        <Button size="small" loading={isBusy && action === 'install'} onClick={() => void install(skill.slug)}>
-                          安装
-                        </Button>
-                      )}
-                    </div>
-                  </article>
-                );
-              }) : (
-                <Empty description={loading ? '正在加载能力' : capabilityTab === 'installed' ? '还没有安装能力' : '没有找到匹配的能力'} />
-              )}
-            </div>
-          </>
+        {capabilityTab === 'store' ? (
+          <StorePanel
+            action={action}
+            busySlug={busySlug}
+            extensionAction={extensionAction}
+            extensionBusyKey={extensionAction === 'register' ? extensionBusyKey : null}
+            extensionUnsupported={extensionUnsupported}
+            installedBySlug={installedBySlug}
+            loading={loading}
+            registeredByKey={registeredExtensionsByKey}
+            searchedExtensions={searchedExtensions}
+            searchedSkills={searchedCatalog}
+            storeKind={storeKind}
+            onInstall={(slug) => void install(slug)}
+            onOpenSkill={(skill) => void openDetail(skill)}
+            onRegisterExtension={(extension) => void registerExtension(extension)}
+            onStoreKindChange={setStoreKind}
+            onToggleSkill={(slug, enabled) => void toggle(slug, enabled)}
+          />
         ) : capabilityTab === 'packs' ? (
           <div className="capability-bundle-grid">
             {capabilityBundles.map((bundle) => (
               <CapabilityBundleCard
                 bundle={bundle}
+                catalogBySlug={catalogBySlug}
                 busy={action === 'bundle' && bundle.skillSlugs.includes(busySlug ?? '')}
                 installedCount={bundle.skillSlugs.filter((slug) => installedBySlug.has(slug)).length}
                 key={bundle.id}
@@ -645,12 +959,68 @@ export function SkillWorkspacePage({ activeAgentId }: { activeAgentId: string })
               />
             ))}
           </div>
-        ) : (
-          <div className="skill-placeholder-panel">
-            <Icon name="tool" />
-            <h2>插件与工具接口</h2>
-            <p>这里会集中管理插件包、工具权限和外部连接器。它们不再拆成两个空页面，避免用户在没有内容的入口之间来回跳转。</p>
+        ) : capabilityTab === 'mine' ? (
+          <div className="capability-mine-panel">
+            <div className="my-capability-summary">
+              <span><strong>{installedSkills.length + registeredExtensions.length}</strong> 已配置</span>
+              <span><strong>{activeEnabledCount + registeredExtensions.length}</strong> 启用中</span>
+              <span><strong>{extensionUnsupported ? 1 : 0}</strong> 需处理</span>
+            </div>
+            <div className="capability-mine-layout">
+              <section className="capability-mine-section is-primary">
+                <h3>技能 <span>{installedSkills.length}</span></h3>
+                <div className="capability-resource-list">
+                  {installedSkills.length ? installedSkills.map((skill) => (
+                    <StoreResourceRow
+                      action={action}
+                      busyKey={busySlug}
+                      installed={installedBySlug.get(skill.slug)}
+                      key={skill.slug}
+                      skill={skill}
+                      onOpenSkill={(item) => void openDetail(item)}
+                      onToggleSkill={(slug, enabled) => void toggle(slug, enabled)}
+                    />
+                  )) : <Empty description="还没有安装技能" />}
+                </div>
+              </section>
+              <aside className="capability-mine-aside">
+                <section className="capability-mine-section">
+                  <h3>工具 <span>{registeredTools.length}</span></h3>
+                  <div className="capability-resource-list">
+                    {registeredTools.length ? registeredTools.map((extension) => (
+                      <StoreResourceRow
+                        action={extensionAction}
+                        busyKey={extensionBusyKey}
+                        extension={extension}
+                        key={extensionKey(extension)}
+                        registered={extension}
+                      />
+                    )) : <Empty description="还没有注册工具" />}
+                  </div>
+                </section>
+                <section className="capability-mine-section">
+                  <h3>插件 <span>{registeredPlugins.length}</span></h3>
+                  <div className="capability-resource-list">
+                    {registeredPlugins.length ? registeredPlugins.map((extension) => (
+                      <StoreResourceRow
+                        action={extensionAction}
+                        busyKey={extensionBusyKey}
+                        extension={extension}
+                        key={extensionKey(extension)}
+                        registered={extension}
+                      />
+                    )) : <Empty description="还没有注册插件" />}
+                  </div>
+                </section>
+              </aside>
+            </div>
           </div>
+        ) : (
+          <SourcesPanel
+            extensionStatusMessage={extensionStatusMessage}
+            extensionUnsupported={extensionUnsupported}
+            extensions={extensions}
+          />
         )}
       </div>
 

@@ -27,7 +27,7 @@ import { toast } from '../ui';
 import { Icon } from '../ui/icons';
 import { AgentCreatePage } from './AgentCreatePage';
 import { Sidebar } from './Sidebar';
-import type { AdminSectionKey, SidebarAgentItem, WorkspaceKey } from './Sidebar';
+import type { AdminSectionKey, SidebarAgentItem, SkillSectionKey, WorkspaceKey } from './Sidebar';
 import { SkillWorkspacePage } from './SkillWorkspacePage';
 import { TeamAdminPage } from './TeamAdminPage';
 import { WorkspaceHeader } from './WorkspaceHeader';
@@ -101,6 +101,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
   const [filesByTask, setFilesByTask] = useState<Record<string, FileAsset[]>>({});
   const [filesLoading, setFilesLoading] = useState(false);
   const [activeFileCategory, setActiveFileCategory] = useState<FileAssetCategory | 'all'>('all');
+  const [activeSkillSection, setActiveSkillSection] = useState<SkillSectionKey>('store');
   const [previewFile, setPreviewFile] = useState<FileAsset>();
   const [folders, setFolders] = useState<FileFolder[]>([]);
   const [contextFiles, setContextFiles] = useState<FileAsset[]>([]);
@@ -112,7 +113,12 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
   const conversationCreationInFlightRef = useRef(false);
   const submitInFlightRef = useRef(false);
   const initialMainTaskOpenedRef = useRef(false);
+  const workspaceViewRef = useRef<WorkspaceView>(workspaceView);
   const agentsRef = useRef<Agent[]>(agents);
+
+  useEffect(() => {
+    workspaceViewRef.current = workspaceView;
+  }, [workspaceView]);
 
   useEffect(() => {
     agentsRef.current = agents;
@@ -287,6 +293,9 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
         return;
       }
       initialMainTaskOpenedRef.current = true;
+      if (workspaceViewRef.current !== 'home') {
+        return;
+      }
       const existingMainTask = nextTasks.find((task) => (
         getTaskAgentId(task, {}, agentId) === agentId
         && isMainTask(task)
@@ -333,7 +342,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
     } finally {
       setWorkspaceInitializing(false);
     }
-  }, [applyTaskList, currentUser.role, initialAgent, openInitialMainTask, pendingInitialSetup]);
+  }, [applyTaskList, currentUser.id, currentUser.role, initialAgent?.id, openInitialMainTask, pendingInitialSetup]);
 
   useEffect(() => {
     void loadInitialData();
@@ -755,6 +764,8 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
         onCreateConversation={createConversation}
         onCreateAgent={showAgentCreatePage}
         onFileCategoryChange={handleFileCategoryChange}
+        activeSkillSection={activeSkillSection}
+        onSkillSectionChange={setActiveSkillSection}
         onToggleSidebar={toggleSidebar}
         onWorkspaceChange={handleWorkspaceChange}
         onLogout={handleLogout}
@@ -811,7 +822,7 @@ export function AssistantShell({ currentUser, initialAgent, token, onLogout }: A
               onUseFileAsContext={useFileAsContext}
             />
           ) : isSkillSpace ? (
-            <SkillWorkspacePage activeAgentId={activeAgentId} />
+            <SkillWorkspacePage activeAgentId={activeAgentId} activeSection={activeSkillSection} />
           ) : isTeamSpace ? (
             <TeamAdminPage activeSection={adminSection} currentUser={currentUser} />
           ) : isAgentPicker ? (

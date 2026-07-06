@@ -8,6 +8,7 @@ import { registerArtifactRoutes } from '../routes/artifactRoutes.js';
 import { registerAuthRoutes } from '../routes/authRoutes.js';
 import { registerEventRoutes } from '../routes/eventRoutes.js';
 import { registerDeviceRoutes } from '../routes/deviceRoutes.js';
+import { registerExtensionRoutes } from '../routes/extensionRoutes.js';
 import { registerFileRoutes } from '../routes/fileRoutes.js';
 import { registerGatewayRoutes } from '../routes/gatewayRoutes.js';
 import { registerHealthRoutes } from '../routes/healthRoutes.js';
@@ -33,6 +34,7 @@ export function registerRoutes(app: FastifyInstance, dependencies: AppDependenci
   registerApprovalRoutes(app, dependencies);
   registerSessionRoutes(app, dependencies);
   registerSkillRoutes(app, dependencies);
+  registerExtensionRoutes(app, dependencies);
   registerStreamRoutes(app, dependencies);
   registerGatewayRoutes(app);
 }

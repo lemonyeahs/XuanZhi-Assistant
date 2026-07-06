@@ -114,6 +114,20 @@ export type SidecarSkill = {
   updatedAt?: string;
 };
 
+export type SidecarExtension = {
+  slug: string;
+  kind: 'plugin' | 'tool';
+  name: string;
+  version: string;
+  summary?: string;
+  description?: string;
+  tags?: string[];
+  entry?: string;
+  enabled?: boolean;
+  registeredAt?: string;
+  updatedAt?: string;
+};
+
 export type SidecarSession = SessionInfo & {
   runtimeSessionKey?: string;
 };
@@ -231,6 +245,10 @@ export class SidecarClient implements AgentRuntimeClient {
     return this.request<{ ok: boolean; skills: SidecarSkill[] }>('GET', '/agent/skills');
   }
 
+  async listExtensions() {
+    return this.request<{ ok: boolean; extensions: SidecarExtension[] }>('GET', '/agent/extensions');
+  }
+
   async listSessions() {
     return this.request<{ ok: boolean; sessions: SidecarSession[] }>('GET', '/agent/sessions');
   }
@@ -246,6 +264,14 @@ export class SidecarClient implements AgentRuntimeClient {
     return this.request<{ ok: boolean; installed: SidecarSkill; skills: SidecarSkill[] }>(
       'POST',
       '/agent/skills/install',
+      input,
+    );
+  }
+
+  async registerExtension(input: SidecarExtension) {
+    return this.request<{ ok: boolean; registered: SidecarExtension; extensions: SidecarExtension[] }>(
+      'POST',
+      '/agent/extensions/register',
       input,
     );
   }

@@ -1,0 +1,9 @@
+{
+  "slug": "workspace-artifacts",
+  "name": "工作区产物插件",
+  "version": "1.0.0",
+  "summary": "登记 Agent 运行时生成的报告、图片、表格和代码产物。",
+  "description": "用于把 Agent 容器内的生成文件同步到平台文件空间，并保留版本、来源任务和预览信息。",
+  "tags": ["文件空间", "产物", "版本"],
+  "entry": "plugins/xuanzhi-artifacts"
+}

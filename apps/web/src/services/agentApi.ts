@@ -26,6 +26,24 @@ export type InstalledAgentSkill = {
   updatedAt?: string;
 };
 
+export type CapabilityExtensionItem = {
+  slug: string;
+  kind: 'plugin' | 'tool';
+  name: string;
+  version: string;
+  summary: string;
+  description: string;
+  tags: string[];
+  entry?: string;
+  sourcePath?: string;
+};
+
+export type RegisteredAgentExtension = CapabilityExtensionItem & {
+  enabled?: boolean;
+  registeredAt?: string;
+  updatedAt?: string;
+};
+
 export type OpenClawProfileFile = {
   name: string;
   content: string;
@@ -188,6 +206,30 @@ export function uninstallAgentSkill(agentId: string, slug: string) {
     `/api/agents/${agentId}/skills/${encodeURIComponent(slug)}`,
     {
       method: 'DELETE',
+    },
+  );
+}
+
+export function listCapabilityExtensions(query = '') {
+  const suffix = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  return authFetch<{ results: CapabilityExtensionItem[]; bins: string[] }>(`/api/capabilities/extensions${suffix}`);
+}
+
+export function listAgentExtensions(agentId: string) {
+  return authFetch<{
+    ok: boolean;
+    unsupported?: boolean;
+    message?: string;
+    extensions: RegisteredAgentExtension[];
+  }>(`/api/agents/${agentId}/extensions`);
+}
+
+export function registerAgentExtension(agentId: string, extension: Pick<CapabilityExtensionItem, 'kind' | 'slug'>) {
+  return authFetch<{ ok: boolean; registered: RegisteredAgentExtension; extensions: RegisteredAgentExtension[] }>(
+    `/api/agents/${agentId}/extensions/register`,
+    {
+      method: 'POST',
+      body: JSON.stringify(extension),
     },
   );
 }

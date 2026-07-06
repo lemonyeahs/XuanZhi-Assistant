@@ -252,7 +252,80 @@
 }
 
 .skill-sidebar-panel {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 0;
+}
+
+.skill-sidebar-list {
+  display: grid;
+  gap: 4px;
+}
+
+.skill-sidebar-item {
+  display: grid;
+  min-height: 48px;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #626773;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.skill-sidebar-item:hover,
+.skill-sidebar-item.is-active {
+  background: #f1f4f8;
+  color: #202124;
+}
+
+.skill-sidebar-icon {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: #f3f4f6;
+  color: #4f535c;
+  font-size: 15px;
+}
+
+.skill-sidebar-item.is-active .skill-sidebar-icon {
+  background: #eaf2ff;
+  color: #2563eb;
+}
+
+.skill-sidebar-item span:last-child {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.skill-sidebar-item strong {
+  overflow: hidden;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 720;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-sidebar-item small {
+  overflow: hidden;
+  color: #8a8f99;
+  font-size: 11px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .brand-row {

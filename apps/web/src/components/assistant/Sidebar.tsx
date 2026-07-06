@@ -25,6 +25,8 @@ type SidebarProps = {
   onCreateConversation: () => void;
   onCreateAgent: () => void;
   onFileCategoryChange: (category: FileAssetCategory | 'all') => void;
+  activeSkillSection: SkillSectionKey;
+  onSkillSectionChange: (section: SkillSectionKey) => void;
   onToggleSidebar: () => void;
   onWorkspaceChange: (workspace: WorkspaceKey) => void;
   onLogout: () => void;
@@ -32,6 +34,7 @@ type SidebarProps = {
 
 export type WorkspaceKey = 'chat' | 'file' | 'skills' | 'team';
 export type AdminSectionKey = 'users' | 'containers' | 'models' | 'permissions' | 'audit';
+export type SkillSectionKey = 'store' | 'packs' | 'mine' | 'sources';
 
 export type SidebarAgentItem = {
   id: string;
@@ -89,6 +92,13 @@ const fileCategories: Array<{ key: FileAssetCategory | 'all'; label: string; ico
   { key: 'others', label: '其他', icon: <Icon name="more" /> },
 ];
 
+const skillSections: Array<{ key: SkillSectionKey; label: string; description: string; icon: ReactNode }> = [
+  { key: 'store', label: '商店', description: '发现资源', icon: <Icon name="book" /> },
+  { key: 'packs', label: '能力包', description: '一键配置', icon: <Icon name="grid" /> },
+  { key: 'mine', label: '我的', description: '已装能力', icon: <Icon name="check-circle" /> },
+  { key: 'sources', label: '来源', description: '扫描注册', icon: <Icon name="settings" /> },
+];
+
 function FileSidebarPanel({
   activeCategory,
   counts,
@@ -130,6 +140,38 @@ function FileSidebarPanel({
   );
 }
 
+function SkillSidebarPanel({
+  activeSection,
+  onSectionChange,
+}: {
+  activeSection: SkillSectionKey;
+  onSectionChange: (section: SkillSectionKey) => void;
+}) {
+  return (
+    <div className="skill-sidebar-panel">
+      <Text className="file-sidebar-title" strong>
+        能力中心
+      </Text>
+      <div className="skill-sidebar-list" aria-label="能力中心导航">
+        {skillSections.map((item) => (
+          <button
+            className={item.key === activeSection ? 'skill-sidebar-item is-active' : 'skill-sidebar-item'}
+            key={item.key}
+            type="button"
+            onClick={() => onSectionChange(item.key)}
+          >
+            <span className="skill-sidebar-icon">{item.icon}</span>
+            <span>
+              <strong>{item.label}</strong>
+              <small>{item.description}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function Sidebar({
   activeKey,
   activeAdminSection = 'containers',
@@ -149,6 +191,8 @@ export function Sidebar({
   onCreateConversation,
   onCreateAgent,
   onFileCategoryChange,
+  activeSkillSection,
+  onSkillSectionChange,
   onToggleSidebar,
   onWorkspaceChange,
   onLogout,
@@ -271,7 +315,10 @@ export function Sidebar({
             onCategoryChange={onFileCategoryChange}
           />
         ) : activeWorkspace === 'skills' ? (
-          <div className="skill-sidebar-panel" aria-hidden="true" />
+          <SkillSidebarPanel
+            activeSection={activeSkillSection}
+            onSectionChange={onSkillSectionChange}
+          />
         ) : activeWorkspace === 'team' ? (
           <div className="admin-sidebar-panel">
             <div className="admin-sidebar-header">
