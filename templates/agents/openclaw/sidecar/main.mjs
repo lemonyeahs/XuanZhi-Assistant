@@ -916,6 +916,22 @@ function normalizeSessionRole(role) {
   return role === 'user' || role === 'assistant' ? role : 'system';
 }
 
+function isInternalSessionRole(role) {
+  return role && role !== 'user' && role !== 'assistant';
+}
+
+function isInternalSessionText(text) {
+  const value = String(text || '').trim();
+  if (!value) return true;
+  if (/^(context\.compiled|trace\.metadata|session\.(?:started|updated|ended)|tool_use|tool_result|function_call|function_result)\b/i.test(value)) {
+    return true;
+  }
+  if (/^\{.*"(?:tool_use|tool_result|tool_call|function_call|function_result|toolName|toolCallId|function_name|context\.compiled|trace\.metadata)"/i.test(value)) {
+    return true;
+  }
+  return false;
+}
+
 function parseSessionJsonl(text) {
   const messages = [];
   let assistantTurn = null;
@@ -991,8 +1007,11 @@ function parseSessionJsonl(text) {
     }
 
     if (role) {
+      if (isInternalSessionRole(role)) {
+        continue;
+      }
       const textContent = extractMessageText(content);
-      if (!textContent) continue;
+      if (!textContent || isInternalSessionText(textContent)) continue;
       flushAssistant();
       messages.push({
         id: raw.id || `session-message-${index}`,

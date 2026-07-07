@@ -121,26 +121,100 @@ function shouldPreferCurrentMessage(current: Message, next: Message) {
   return false;
 }
 
+function normalizeMessageContent(content: string) {
+  return content.trim().replace(/\s+/g, ' ');
+}
+
+function messageMirrorKey(message: Message) {
+  return `${message.role}:${normalizeMessageContent(message.content)}`;
+}
+
+function withinMirrorWindow(left: Message, right: Message) {
+  const leftMs = messageTime(left);
+  const rightMs = messageTime(right);
+  if (!leftMs || !rightMs) return false;
+  return Math.abs(leftMs - rightMs) <= 10 * 60_000;
+}
+
+function mergeMirroredMessage(current: Message, next: Message) {
+  if (shouldPreferCurrentMessage(current, next)) {
+    return current;
+  }
+  const currentHasParent = Boolean(current.parentMessageId);
+  const nextHasParent = Boolean(next.parentMessageId);
+  const parentMessageId = current.parentMessageId ?? next.parentMessageId;
+  if (currentHasParent && !nextHasParent) {
+    return { ...current, content: next.content.trim() ? next.content : current.content };
+  }
+  return {
+    ...next,
+    id: current.id,
+    parentMessageId,
+    createdAt: current.createdAt,
+  };
+}
+
+function mergeMessageList(snapshotMessages: Message[], currentMessages: Message[]) {
+  const merged: Message[] = [];
+  const aliases = new Map<string, string>();
+  const canonicalId = (id: string | undefined) => {
+    if (!id) return undefined;
+    let current = id;
+    const seen = new Set<string>();
+    while (aliases.has(current) && !seen.has(current)) {
+      seen.add(current);
+      current = aliases.get(current)!;
+    }
+    return current;
+  };
+  const canonicalParentId = (message: Message) => canonicalId(message.parentMessageId);
+
+  for (const message of [...snapshotMessages, ...currentMessages]) {
+    if (merged.some((item) => item.id === message.id)) continue;
+
+    const parentMirrorIndex = message.role === 'assistant' && canonicalParentId(message)
+      ? merged.findIndex((candidate) => (
+          candidate.role === 'assistant'
+          && canonicalParentId(candidate) === canonicalParentId(message)
+        ))
+      : -1;
+    if (parentMirrorIndex >= 0) {
+      const kept = merged[parentMirrorIndex]!;
+      merged[parentMirrorIndex] = mergeMirroredMessage(kept, message);
+      aliases.set(message.id, kept.id);
+      continue;
+    }
+
+    const contentMirrorIndex = merged.findIndex((candidate) => (
+      messageMirrorKey(candidate) === messageMirrorKey(message)
+      && withinMirrorWindow(candidate, message)
+    ));
+    if (contentMirrorIndex >= 0) {
+      const kept = merged[contentMirrorIndex]!;
+      merged[contentMirrorIndex] = mergeMirroredMessage(kept, message);
+      aliases.set(message.id, kept.id);
+      continue;
+    }
+
+    merged.push(message);
+  }
+
+  return merged.map((message) => {
+    const parentMessageId = canonicalId(message.parentMessageId);
+    return parentMessageId && parentMessageId !== message.parentMessageId
+      ? { ...message, parentMessageId }
+      : message;
+  });
+}
+
 export function mergeTaskMessagesRecord(
   records: Record<string, Message[]>,
   taskId: string,
   snapshotMessages: Message[],
 ) {
-  const byId = new Map<string, Message>();
-  for (const message of snapshotMessages) {
-    byId.set(message.id, message);
-  }
-  for (const current of records[taskId] ?? []) {
-    const snapshot = byId.get(current.id);
-    byId.set(
-      current.id,
-      snapshot && !shouldPreferCurrentMessage(current, snapshot) ? snapshot : current,
-    );
-  }
-
   return {
     ...records,
-    [taskId]: sortMessagesForDisplay([...byId.values()]),
+    [taskId]: sortMessagesForDisplay(mergeMessageList(snapshotMessages, records[taskId] ?? [])),
   };
 }
 

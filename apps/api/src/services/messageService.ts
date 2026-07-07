@@ -171,7 +171,7 @@ export function createMessageService(
     const seenIds = new Set<string>();
     const seenMirrors = new Set<string>();
 
-    const mirrorWindowMs = 30_000;
+    const mirrorWindowMs = 10 * 60_000;
     const normalizeContent = (content: string) => content.trim().replace(/\s+/g, ' ');
     const mirrorKey = (message: Message) => `${message.role}:${normalizeContent(message.content)}`;
     const idAliases = new Map<string, string>();
