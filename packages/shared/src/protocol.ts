@@ -439,6 +439,7 @@ export type SessionMessage = {
   role: 'user' | 'assistant' | 'system';
   content: string;
   parentMessageId?: string;
+  status?: MessageStatus;
   toolCalls?: MessageToolCall[];
   createdAt: string;
 };

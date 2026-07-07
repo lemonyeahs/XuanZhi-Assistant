@@ -75,6 +75,9 @@ export type RuntimeChatInput = {
   agentId: string;
   userId: string;
   model?: string;
+  userMessageId?: string;
+  assistantMessageId?: string;
+  parentMessageId?: string;
 };
 
 export type RuntimeHealth = {

@@ -28,7 +28,7 @@ export function registerMessageRoutes(app: FastifyInstance, dependencies: AppDep
       return reply.status(400).send({ message: validatedContext.message });
     }
     try {
-      const message = dependencies.services.messages.createMessage(task, {
+      const message = await dependencies.services.messages.createMessage(task, {
         role: body.role,
         content,
         contextFileIds: validatedContext?.fileIds,

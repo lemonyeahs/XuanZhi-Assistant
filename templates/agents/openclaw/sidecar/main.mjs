@@ -12,6 +12,7 @@ const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-
 const sidecarProtocolVersion = 1;
 const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'extensions.register', 'extensions.status', 'model.configure'];
 const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
+const sessionLedgerWriteQueues = new Map();
 
 function sendJson(res, statusCode, body) {
   res.writeHead(statusCode, {
@@ -851,6 +852,19 @@ function sessionsRoot() {
   return `/.openclaw/agents/${runtimeAgentId()}/sessions`.replace(/^\/+/, '');
 }
 
+function platformSessionsRoot() {
+  return '.xuanzhi/sessions';
+}
+
+function sessionLedgerFile(sessionKey) {
+  const hash = createHash('sha256').update(String(sessionKey || 'default')).digest('hex').slice(0, 32);
+  return `${platformSessionsRoot()}/${hash}.json`;
+}
+
+function newMessageId(prefix) {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function isoFromOpenClawTime(value) {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return new Date(value).toISOString();
@@ -893,6 +907,86 @@ async function readSessionIndex() {
   const index = await readWorkspaceJson(`${sessionsRoot()}/sessions.json`, {});
   if (!index || typeof index !== 'object') return {};
   return index;
+}
+
+async function readPlatformSessionLedger(sessionKey) {
+  const ledger = await readWorkspaceJson(sessionLedgerFile(sessionKey), null);
+  if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.messages)) return null;
+  return ledger;
+}
+
+async function writePlatformSessionLedger(ledger) {
+  await writeWorkspaceFile(sessionLedgerFile(ledger.sessionKey), JSON.stringify({
+    version: 1,
+    ...ledger,
+    updatedAt: new Date().toISOString(),
+  }, null, 2));
+}
+
+async function upsertPlatformSessionMessage(sessionKey, message) {
+  const previous = sessionLedgerWriteQueues.get(sessionKey) || Promise.resolve();
+  const nextWrite = previous.catch(() => undefined).then(async () => {
+    const now = new Date().toISOString();
+    const current = await readPlatformSessionLedger(sessionKey);
+    const ledger = current || {
+      version: 1,
+      sessionKey,
+      title: '',
+      createdAt: now,
+      updatedAt: now,
+      messages: [],
+    };
+    const existing = ledger.messages.find((item) => item.id === message.id);
+    const nextMessage = {
+      visibility: 'public',
+      status: 'completed',
+      createdAt: existing?.createdAt || now,
+      ...existing,
+      ...message,
+      updatedAt: now,
+    };
+    const messages = ledger.messages.some((item) => item.id === nextMessage.id)
+      ? ledger.messages.map((item) => (item.id === nextMessage.id ? nextMessage : item))
+      : [...ledger.messages, nextMessage];
+    const firstUser = messages.find((item) => item.role === 'user' && item.content?.trim());
+    await writePlatformSessionLedger({
+      ...ledger,
+      title: ledger.title || firstUser?.content?.trim().slice(0, 80) || nextMessage.content?.trim().slice(0, 80) || '历史会话',
+      messages,
+    });
+    return nextMessage;
+  }).finally(() => {
+    if (sessionLedgerWriteQueues.get(sessionKey) === nextWrite) {
+      sessionLedgerWriteQueues.delete(sessionKey);
+    }
+  });
+  sessionLedgerWriteQueues.set(sessionKey, nextWrite);
+  return nextWrite;
+}
+
+async function listPlatformSessionLedgers() {
+  const files = await readdir(workspacePath(platformSessionsRoot())).catch(() => []);
+  const ledgers = await Promise.all(
+    files
+      .filter((file) => file.endsWith('.json'))
+      .map((file) => readWorkspaceJson(`${platformSessionsRoot()}/${file}`, null).catch(() => null)),
+  );
+  return ledgers.filter((ledger) => ledger && typeof ledger === 'object' && Array.isArray(ledger.messages));
+}
+
+function publicSessionFromLedger(ledger) {
+  const visible = ledger.messages.filter((message) => message.visibility !== 'internal');
+  const firstUser = visible.find((message) => message.role === 'user');
+  const lastMessage = visible.at(-1);
+  return {
+    sessionId: ledger.sessionKey,
+    sessionKey: ledger.sessionKey,
+    runtimeSessionKey: ledger.runtimeSessionKey || ledger.sessionKey,
+    title: ledger.title || firstUser?.content?.slice(0, 80) || '历史会话',
+    status: lastMessage?.status === 'streaming' ? 'running' : 'completed',
+    createdAt: ledger.createdAt || firstUser?.createdAt || new Date().toISOString(),
+    updatedAt: ledger.updatedAt || lastMessage?.updatedAt || lastMessage?.createdAt || new Date().toISOString(),
+  };
 }
 
 function extractMessageText(content) {
@@ -1028,13 +1122,18 @@ function parseSessionJsonl(text) {
 }
 
 async function listSessions() {
+  const platformLedgers = await listPlatformSessionLedgers();
+  const platformSessions = platformLedgers.map(publicSessionFromLedger);
+
   const index = await readSessionIndex();
   const indexed = Object.entries(index)
     .filter(([, entry]) => entry && typeof entry === 'object')
     .map(([key, entry]) => publicSessionFromEntry(key, entry));
 
-  if (indexed.length > 0) {
-    return indexed.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  if (indexed.length > 0 || platformSessions.length > 0) {
+    const byKey = new Map(indexed.map((session) => [session.sessionKey, session]));
+    platformSessions.forEach((session) => byKey.set(session.sessionKey, session));
+    return [...byKey.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
   const root = sessionsRoot();
@@ -1051,6 +1150,21 @@ async function listSessions() {
 async function readSessionMessagesByKey(sessionKeyOrId) {
   const key = String(sessionKeyOrId || '').trim();
   if (!key) throw new Error('session key is required');
+  const platformLedger = await readPlatformSessionLedger(key);
+  if (platformLedger) {
+    return platformLedger.messages
+      .filter((message) => message.visibility !== 'internal')
+      .map((message) => ({
+        id: message.id,
+        role: message.role,
+        content: message.content || '',
+        parentMessageId: message.parentMessageId,
+        status: message.status,
+        toolCalls: message.toolCalls,
+        createdAt: message.createdAt,
+      }));
+  }
+
   const index = await readSessionIndex();
   const direct = index[key];
   const entry = direct || Object.values(index).find((item) => (
@@ -1093,7 +1207,16 @@ function normalizeChatBody(body) {
   const sessionKey = requestedSessionKey?.startsWith('agent:')
     ? requestedSessionKey
     : undefined;
-  return { message, agentId, sessionKey };
+  const userMessageId = typeof body.userMessageId === 'string' && body.userMessageId.trim()
+    ? body.userMessageId.trim()
+    : undefined;
+  const assistantMessageId = typeof body.assistantMessageId === 'string' && body.assistantMessageId.trim()
+    ? body.assistantMessageId.trim()
+    : undefined;
+  const parentMessageId = typeof body.parentMessageId === 'string' && body.parentMessageId.trim()
+    ? body.parentMessageId.trim()
+    : undefined;
+  return { message, agentId, sessionKey, userMessageId, assistantMessageId, parentMessageId };
 }
 
 function assertPlatformAgentAllowed(agentId) {
@@ -1276,6 +1399,19 @@ async function runGatewayChatStream(message, options, res) {
   let finalReceived = false;
   let closed = false;
   let activeSessionKey = requestedSessionKey;
+  const platformAssistantMessageId = options?.assistantMessageId || newMessageId('assistant');
+  let platformParentMessageId = options?.parentMessageId || options?.userMessageId;
+
+  const persistAssistant = (content, status = 'streaming') => {
+    if (!activeSessionKey) return;
+    void upsertPlatformSessionMessage(activeSessionKey, {
+      id: platformAssistantMessageId,
+      role: 'assistant',
+      content,
+      parentMessageId: platformParentMessageId,
+      status,
+    });
+  };
 
   const close = () => {
     if (closed) return;
@@ -1330,6 +1466,7 @@ async function runGatewayChatStream(message, options, res) {
           const text = extractGatewayText(payload);
           if (text) {
             accumulatedText = mergeGatewayText(accumulatedText, text);
+            persistAssistant(accumulatedText, 'streaming');
             sendStreamEvent(res, { type: 'delta', content: accumulatedText });
           }
           return;
@@ -1338,6 +1475,7 @@ async function runGatewayChatStream(message, options, res) {
           const text = extractGatewayText(payload);
           if (text) accumulatedText = text;
           finalReceived = true;
+          persistAssistant(accumulatedText, 'completed');
           sendStreamEvent(res, {
             type: 'final',
             ok: true,
@@ -1353,6 +1491,7 @@ async function runGatewayChatStream(message, options, res) {
         if (payload.state === 'error' || payload.state === 'aborted') {
           finalReceived = true;
           if (accumulatedText.trim()) {
+            persistAssistant(accumulatedText.trim(), 'completed');
             sendStreamEvent(res, {
               type: 'final',
               ok: true,
@@ -1380,6 +1519,7 @@ async function runGatewayChatStream(message, options, res) {
         if (!event) return;
         if (event.type === 'delta') {
           accumulatedText = mergeGatewayText(accumulatedText, event.content);
+          persistAssistant(accumulatedText, 'streaming');
           sendStreamEvent(res, { ...event, content: accumulatedText });
           return;
         }
@@ -1437,6 +1577,21 @@ async function runGatewayChatStream(message, options, res) {
   });
   const resolvedSessionKey = taskSession?.key || activeSessionKey;
   activeSessionKey = resolvedSessionKey;
+  const platformUserMessageId = options?.userMessageId || newMessageId('user');
+  platformParentMessageId = platformParentMessageId || platformUserMessageId;
+  await upsertPlatformSessionMessage(activeSessionKey, {
+    id: platformUserMessageId,
+    role: 'user',
+    content: visibleUserMessage(message),
+    status: 'completed',
+  });
+  await upsertPlatformSessionMessage(activeSessionKey, {
+    id: platformAssistantMessageId,
+    role: 'assistant',
+    content: '',
+    parentMessageId: platformParentMessageId,
+    status: 'streaming',
+  });
 
   sendStreamEvent(res, {
     type: 'status',
@@ -1455,6 +1610,7 @@ async function runGatewayChatStream(message, options, res) {
     const timer = setTimeout(() => {
       if (!finalReceived) {
         if (accumulatedText.trim()) {
+          persistAssistant(accumulatedText.trim(), 'completed');
           sendStreamEvent(res, {
             type: 'final',
             ok: true,
@@ -1464,6 +1620,7 @@ async function runGatewayChatStream(message, options, res) {
             exitCode: 0,
           });
         } else {
+          persistAssistant('', 'failed');
           sendStreamEvent(res, {
             type: 'error',
             ok: false,
@@ -1704,7 +1861,7 @@ async function handle(req, res) {
 
   if (req.method === 'POST' && url.pathname === '/agent/chat') {
     const body = await readJson(req);
-    const { message, agentId, sessionKey } = normalizeChatBody(body);
+    const { message, agentId, sessionKey, userMessageId, assistantMessageId, parentMessageId } = normalizeChatBody(body);
 
     if (!message.trim()) {
       sendJson(res, 400, { ok: false, error: 'message is required' });
@@ -1719,11 +1876,28 @@ async function handle(req, res) {
     }
     const bootstrappedMessage = await withBootstrapContext(message);
     const result = await runOpenClawAgentForPlatform(bootstrappedMessage, { agentId, sessionKey });
+    const oneShotSessionKey = sessionKey || `agent:${agentId || runtimeAgentId()}:xuanzhi-sidecar`;
+    const oneShotUserMessageId = userMessageId || newMessageId('user');
+    const oneShotAssistantMessageId = assistantMessageId || newMessageId('assistant');
+    const oneShotContent = extractOpenClawText(result.stdout);
+    await upsertPlatformSessionMessage(oneShotSessionKey, {
+      id: oneShotUserMessageId,
+      role: 'user',
+      content: visibleUserMessage(message),
+      status: 'completed',
+    });
+    await upsertPlatformSessionMessage(oneShotSessionKey, {
+      id: oneShotAssistantMessageId,
+      role: 'assistant',
+      content: oneShotContent,
+      parentMessageId: parentMessageId || oneShotUserMessageId,
+      status: result.code === 0 ? 'completed' : 'failed',
+    });
     sendJson(res, result.code === 0 ? 200 : 502, {
       ok: result.code === 0,
       runtimeType: 'openclaw',
-      content: extractOpenClawText(result.stdout),
-      output: extractOpenClawText(result.stdout),
+      content: oneShotContent,
+      output: oneShotContent,
       rawOutput: result.stdout.trim(),
       stderr: result.stderr.trim(),
       exitCode: result.code,
@@ -1733,7 +1907,7 @@ async function handle(req, res) {
 
   if (req.method === 'POST' && url.pathname === '/agent/chat/stream') {
     const body = await readJson(req);
-    const { message, agentId, sessionKey } = normalizeChatBody(body);
+    const { message, agentId, sessionKey, userMessageId, assistantMessageId, parentMessageId } = normalizeChatBody(body);
 
     if (!message.trim()) {
       sendJson(res, 400, { ok: false, error: 'message is required' });
@@ -1756,7 +1930,7 @@ async function handle(req, res) {
 
     try {
       const bootstrappedMessage = await withBootstrapContext(message);
-      await runGatewayChatStream(bootstrappedMessage, { agentId, sessionKey }, res);
+      await runGatewayChatStream(bootstrappedMessage, { agentId, sessionKey, userMessageId, assistantMessageId, parentMessageId }, res);
       return;
     } catch (error) {
       sendStreamEvent(res, {
@@ -1768,6 +1942,23 @@ async function handle(req, res) {
 
     const bootstrappedMessage = await withBootstrapContext(message);
     const runtimeOptions = await resolveRuntimeRunOptions({ agentId, sessionKey }).catch(() => resolveOpenClawRunOptions({ agentId, sessionKey }));
+    const fallbackSessionKey = runtimeOptions.sessionKey || sessionKey || `agent:${runtimeOptions.agentId || runtimeAgentId()}:xuanzhi-sidecar`;
+    const fallbackUserMessageId = userMessageId || newMessageId('user');
+    const fallbackAssistantMessageId = assistantMessageId || newMessageId('assistant');
+    const fallbackParentMessageId = parentMessageId || fallbackUserMessageId;
+    await upsertPlatformSessionMessage(fallbackSessionKey, {
+      id: fallbackUserMessageId,
+      role: 'user',
+      content: visibleUserMessage(message),
+      status: 'completed',
+    });
+    await upsertPlatformSessionMessage(fallbackSessionKey, {
+      id: fallbackAssistantMessageId,
+      role: 'assistant',
+      content: '',
+      parentMessageId: fallbackParentMessageId,
+      status: 'streaming',
+    });
     const child = spawnOpenClawAgent(bootstrappedMessage, runtimeOptions);
     let stdout = '';
     let stderr = '';
@@ -1795,6 +1986,13 @@ async function handle(req, res) {
       const parsed = parseOpenClawChunk(raw);
       if (parsed.text && parsed.text !== lastText) {
         lastText = parsed.text;
+        void upsertPlatformSessionMessage(fallbackSessionKey, {
+          id: fallbackAssistantMessageId,
+          role: 'assistant',
+          content: parsed.text,
+          parentMessageId: fallbackParentMessageId,
+          status: 'streaming',
+        });
         sendStreamEvent(res, {
           type: 'delta',
           content: parsed.text,
@@ -1824,6 +2022,13 @@ async function handle(req, res) {
       closed = true;
       res.off('close', stopChild);
       const content = extractOpenClawText(stdout);
+      void upsertPlatformSessionMessage(fallbackSessionKey, {
+        id: fallbackAssistantMessageId,
+        role: 'assistant',
+        content,
+        parentMessageId: fallbackParentMessageId,
+        status: code === 0 ? 'completed' : 'failed',
+      });
       sendStreamEvent(res, {
         type: code === 0 ? 'final' : 'error',
         ok: code === 0,

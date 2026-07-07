@@ -548,6 +548,9 @@ export function createAgentOrchestrator(input: {
           agentId: sidecarAgentId,
           userId: task.userId,
           model: readyAgent.model ?? config.modelProvider.model,
+          userMessageId: parentMessageId,
+          assistantMessageId: assistantMessage.id,
+          parentMessageId,
         },
         (event) => {
           const next = applyRuntimeEvent({

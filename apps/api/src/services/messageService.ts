@@ -326,7 +326,7 @@ export function createMessageService(
         role: message.role,
         content: message.content,
         parentMessageId: message.parentMessageId,
-        status: 'completed' as const,
+        status: message.status ?? 'completed',
         toolCalls: message.toolCalls,
         planSteps: message.toolCalls?.length ? message.toolCalls.map((toolCall) => toolCallToPlanStep(toolCall)) : undefined,
         createdAt: message.createdAt,
@@ -334,6 +334,12 @@ export function createMessageService(
     } catch {
       return [];
     }
+  }
+
+  async function readRuntimeMessages(task: Task): Promise<Message[]> {
+    const sidecarMessages = await readSidecarSessionMessages(task);
+    if (sidecarMessages.length > 0) return sidecarMessages;
+    return readOpenClawDiskMessages(task);
   }
 
   function readOpenClawDiskMessages(task: Task): Message[] {
@@ -381,9 +387,9 @@ export function createMessageService(
   }
 
   return {
-    createMessage(task: Task, input: { role?: Message['role']; content: string; contextFileIds?: string[] }) {
+    async createMessage(task: Task, input: { role?: Message['role']; content: string; contextFileIds?: string[] }) {
       const role = input.role === 'assistant' || input.role === 'system' ? input.role : 'user';
-      const previousMessages = mergeMessages(readOpenClawDiskMessages(task), store.listMessages(task.id));
+      const previousMessages = mergeMessages(await readRuntimeMessages(task), store.listMessages(task.id));
       if (role === 'user') {
         const duplicate = findRecentDuplicateUserMessage(previousMessages, {
           content: input.content,
@@ -446,10 +452,8 @@ export function createMessageService(
       const task = store.tasks.get(taskId);
       if (!task) return local;
 
-      const sidecarMessages = await readSidecarSessionMessages(task);
-      if (sidecarMessages.length > 0) return mergeMessages(sidecarMessages, local);
-      const diskMessages = readOpenClawDiskMessages(task);
-      return diskMessages.length > 0 ? mergeMessages(diskMessages, local) : local;
+      const runtimeMessages = await readRuntimeMessages(task);
+      return runtimeMessages.length > 0 ? mergeMessages(runtimeMessages, local) : local;
     },
   };
 }
