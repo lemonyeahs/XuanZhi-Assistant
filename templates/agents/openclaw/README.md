@@ -54,7 +54,7 @@ POST /agent/chat
 用户 B 的 Agent -> 同一镜像 -> volume_B:/workspace
 ```
 
-当前 Compose 基线里还有一个共享的 `openclaw-sidecar`，只用于开发和主链路验收，不代表最终的一用户一 Agent 容器方案。
+Compose 默认不启动共享 `openclaw-sidecar`。正式运行形态是一 Agent 一容器、一 Agent 一 workspace volume；共享 sidecar 只允许通过 `dev-sidecar` profile 手动启动，用于开发和 sidecar 协议 smoke test。
 
 ## 构建
 

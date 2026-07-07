@@ -1,0 +1,11 @@
+{
+  "slug": "ux-copy-polisher",
+  "name": "界面文案润色",
+  "version": "1.0.0",
+  "category": "productivity",
+  "summary": "优化按钮、空状态、错误提示、设置项说明和引导文案，让界面表达更清楚。",
+  "description": "适合前端页面、设置中心、表单、通知和错误提示的中文文案打磨，强调简洁、一致和可操作。",
+  "tags": ["文案", "UX", "中文", "界面"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

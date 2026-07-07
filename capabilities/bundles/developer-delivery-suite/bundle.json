@@ -1,0 +1,32 @@
+{
+  "slug": "developer-delivery-suite",
+  "name": "开发交付能力包",
+  "version": "1.0.0",
+  "category": "development",
+  "summary": "面向代码审查、需求拆解、接口设计和交付验收的任务模板。",
+  "description": "适合功能实现、Bug 排查、方案设计、代码评审、测试补齐和交付说明。",
+  "tags": ["开发", "代码审查", "接口", "交付", "测试"],
+  "useWhen": [
+    "用户要求实现、修复或评审代码。",
+    "用户需要把需求拆成可执行开发计划。",
+    "用户需要设计 API、集成外部服务或梳理工程风险。",
+    "用户要求给出测试计划、验收标准或交付说明。"
+  ],
+  "dependencies": {
+    "skills": ["complex-task-orchestrator", "code-review-companion", "api-integration-designer", "frontend-qa-reviewer"],
+    "tools": ["table-profiler"],
+    "plugins": ["workspace-artifacts"]
+  },
+  "workflow": [
+    "先阅读现有代码、文档和错误现象，确认真实边界。",
+    "按风险优先拆解任务，必要时先做最小验证。",
+    "实现或评审时优先引用文件路径、接口契约和测试结果。",
+    "完成后输出变更摘要、验证命令和残余风险。"
+  ],
+  "outputs": [
+    "开发计划或代码评审结论。",
+    "接口/集成设计说明。",
+    "测试与验收清单。",
+    "交付摘要。"
+  ]
+}

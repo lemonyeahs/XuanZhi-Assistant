@@ -231,19 +231,7 @@ corepack pnpm --filter @xuanzhi/api build
 corepack pnpm --filter @xuanzhi/web build
 ```
 
-同步到一体机后，重建当前基线服务：
-
-```bash
-docker compose --env-file deploy/.env.server -f deploy/docker-compose.server.yml up -d --build openclaw-sidecar api
-```
-
-然后验证统一 Runtime sidecar 流：
-
-```bash
-bash deploy/smoke-runtime-sidecar-stream.sh
-```
-
-这个 smoke 的成功标准：
+当前一 Agent 一容器基线的成功标准：
 
 ```text
 1. /health 返回 ok=true，并包含 runtimeType、sidecarProtocolVersion、capabilities。
@@ -251,19 +239,22 @@ bash deploy/smoke-runtime-sidecar-stream.sh
 3. /agent/chat/stream 至少输出 status 事件。
 4. /agent/chat/stream 必须输出 delta 或 final。
 5. 最终必须输出 ok=true 的 final 事件。
+6. /agent/capabilities 可查询能力中心目录。
+7. /agent/extensions/invoke 能调用已实现扩展，并拒绝未实现扩展。
 ```
 
 如果 Gateway 私有 WebSocket 握手失败，OpenClaw sidecar 可以退回 CLI 流式包装，但仍必须保持同一套 NDJSON 事件格式。平台 API 和前端不能感知 OpenClaw 内部具体走 Gateway 还是 CLI。
 
-2026-07-02 一体机验收结果：
+2026-07-07 本机 Docker 验收结果：
 
 ```text
-openclaw-sidecar health: ok
-openclaw-sidecar status: ok
-/agent/chat/stream: ok
-实际路径: OpenClaw Gateway event stream connected
-delta: 分段输出
-final: ok=true
+专属 Agent 容器: xuanzhi-agent-agent_79c79c61-aa3e-4929-ae03-7a7c34aa2366 healthy
+共享 sidecar: 默认未运行
+/health: ok，包含 extensions.invoke、capability-center.catalog、capability-center.install
+/agent/skills: 已安装 capability-center
+/agent/extensions: table-profiler implemented=true，mail-connector implemented=false
+/agent/extensions/invoke table-profiler: ok=true
+/agent/extensions/invoke mail-connector: status=400，正确拒绝未实现执行器
 ```
 
 2026-07-02 本地自动化测试结果：
@@ -301,25 +292,20 @@ UI 收尾规则：
 结果: planSteps 全部 done
 ```
 
-一体机现有 OpenClaw 镜像/容器整理：
+OpenClaw 镜像/容器整理原则：
 
 ```text
-当前主线容器:
+当前主线镜像:
+  xuanzhi/agent-openclaw:2026.6.10-baseline
+
+当前主线容器形态:
+  xuanzhi-agent-agent_<agentId>
+  每个 Agent 独立容器
+  每个 Agent 独立 /workspace volume
+
+开发调试容器:
   xuanzhi-platform-openclaw-sidecar-1
-  image: xuanzhi/agent-openclaw:2026.6.10-baseline
-
-旧测试容器:
-  xuanzhi-agent-openclaw-test
-  image: xuanzhi/agent-openclaw:2026.6.10-prototype.5
-  port: 18790 -> 8787
-
-历史镜像:
-  xuanzhi/agent-openclaw:2026.6.10-prototype.1
-  xuanzhi/agent-openclaw:2026.6.10-prototype.2
-  xuanzhi/agent-openclaw:2026.6.10-prototype.3
-  xuanzhi/agent-openclaw:2026.6.10-prototype.4
-  xuanzhi/agent-openclaw:2026.6.10-prototype.5
-  xuanzhi/openclaw-runtime:2026.5.22-local
+  仅允许通过 dev-sidecar profile 手动启动
 ```
 
-这些旧镜像和 `xuanzhi-agent-openclaw-test` 暂不删除。它们应标记为历史测试资产；当前主线只依赖 `2026.6.10-baseline` 和 compose 内的 `openclaw-sidecar`。
+旧 prototype 镜像和临时测试容器如需保留，应标记为历史测试资产；当前主线只依赖 `2026.6.10-baseline` 镜像和专属 Agent 容器。

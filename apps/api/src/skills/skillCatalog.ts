@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 
-export type SkillCategory = 'bundle' | 'crypto' | 'research' | 'email' | 'productivity' | 'document' | 'data' | 'development';
+export type SkillCategory = 'bundle' | 'crypto' | 'research' | 'email' | 'productivity' | 'document' | 'data' | 'development' | 'system';
 
 export type SkillCatalogItem = {
   slug: string;
@@ -35,6 +35,7 @@ const validCategory = new Set([
   'document',
   'data',
   'development',
+  'system',
 ]);
 
 function uniq(values: string[]) {

@@ -1,0 +1,11 @@
+{
+  "slug": "experiment-reproducibility-auditor",
+  "name": "实验复现检查",
+  "version": "1.0.0",
+  "category": "research",
+  "summary": "检查论文、实验记录或工程报告中的数据、环境、参数和评估流程是否足够复现。",
+  "description": "面向科研、算法和工程实验，帮助识别复现实验所缺少的依赖、数据说明、随机种子、指标和对照设置。",
+  "tags": ["复现", "实验", "论文", "评估"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

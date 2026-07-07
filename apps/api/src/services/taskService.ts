@@ -130,14 +130,30 @@ export function createTaskService(store: MemoryStore, stream: StreamHub, config?
     return sessionKey.replace(/^agent:main:/, `agent:${agent.id}:`);
   }
 
+  function taskIdFromSidecarSessionKey(sessionKey: string) {
+    return sessionKey.match(/task_[a-zA-Z0-9_-]+/)?.[0];
+  }
+
+  function isInternalSidecarSession(session: SidecarSession) {
+    const key = session.sessionKey || '';
+    const suffix = key.split(':').at(-1) || '';
+    const title = session.title?.trim() || '';
+    return (
+      !taskIdFromSidecarSessionKey(key)
+      || suffix === 'main'
+      || suffix === 'xuanzhi-sidecar'
+      || /^Xuanzhi sidecar/i.test(title)
+      || /^历史会话\s+xuanzhi-sidecar/i.test(title)
+    );
+  }
+
   function taskFromSidecarSession(session: SidecarSession, agent: Agent): Task {
     const platformSessionKey = platformSessionKeyFromSidecar(session.sessionKey, agent);
-    const isMain = platformSessionKey.endsWith(':main');
-    const title = isMain
-      ? `${agent.profile?.agentName || agent.name} 的主对话`
-      : stripInternalSessionLabel(session.title?.trim() || `历史会话 ${session.sessionId.slice(0, 8)}`);
+    const taskId = taskIdFromSidecarSessionKey(platformSessionKey)
+      ?? `session_${platformSessionKey.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 96)}`;
+    const title = stripInternalSessionLabel(session.title?.trim() || `历史会话 ${session.sessionId.slice(0, 8)}`);
     return {
-      id: `session_${platformSessionKey.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 96)}`,
+      id: taskId,
       userId: agent.userId,
       agentId: agent.id,
       sessionKey: platformSessionKey,
@@ -158,7 +174,9 @@ export function createTaskService(store: MemoryStore, stream: StreamHub, config?
         if (!client) return [];
         try {
           const result = await client.listSessions();
-          return (result.sessions ?? []).map((session) => taskFromSidecarSession(session, agent));
+          return (result.sessions ?? [])
+            .filter((session) => !isInternalSidecarSession(session))
+            .map((session) => taskFromSidecarSession(session, agent));
         } catch {
           return [];
         }

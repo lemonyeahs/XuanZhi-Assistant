@@ -4,6 +4,25 @@ import { join, resolve } from 'node:path';
 
 export type CapabilityExtensionKind = 'plugin' | 'tool';
 
+export type CapabilityExtensionPermission = {
+  scope: string;
+  reason: string;
+  required?: boolean;
+};
+
+export type CapabilityExtensionConfirmation = {
+  required: boolean;
+  reason?: string;
+  riskLevel?: 'low' | 'medium' | 'high';
+  actions?: string[];
+};
+
+export type CapabilityExtensionRuntime = {
+  executor?: string;
+  implemented?: boolean;
+  entrypoint?: string;
+};
+
 export type CapabilityExtensionItem = {
   slug: string;
   kind: CapabilityExtensionKind;
@@ -13,6 +32,11 @@ export type CapabilityExtensionItem = {
   description: string;
   tags: string[];
   entry?: string;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  permissions?: CapabilityExtensionPermission[];
+  confirmation?: CapabilityExtensionConfirmation;
+  runtime?: CapabilityExtensionRuntime;
   sourcePath: string;
 };
 
@@ -72,6 +96,44 @@ function readTextIfExists(filePath: string) {
   return existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizePermissions(value: unknown): CapabilityExtensionPermission[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const permissions = value
+    .filter(isRecord)
+    .map((item) => ({
+      scope: String(item.scope ?? '').trim(),
+      reason: String(item.reason ?? '').trim(),
+      required: typeof item.required === 'boolean' ? item.required : undefined,
+    }))
+    .filter((item) => item.scope && item.reason);
+  return permissions.length ? permissions : undefined;
+}
+
+function normalizeConfirmation(value: unknown): CapabilityExtensionConfirmation | undefined {
+  if (!isRecord(value)) return undefined;
+  return {
+    required: value.required === true,
+    reason: typeof value.reason === 'string' ? value.reason : undefined,
+    riskLevel: value.riskLevel === 'low' || value.riskLevel === 'medium' || value.riskLevel === 'high'
+      ? value.riskLevel
+      : undefined,
+    actions: Array.isArray(value.actions) ? value.actions.map(String).filter(Boolean) : undefined,
+  };
+}
+
+function normalizeRuntime(value: unknown): CapabilityExtensionRuntime | undefined {
+  if (!isRecord(value)) return undefined;
+  return {
+    executor: typeof value.executor === 'string' ? value.executor : undefined,
+    implemented: typeof value.implemented === 'boolean' ? value.implemented : undefined,
+    entrypoint: typeof value.entrypoint === 'string' ? value.entrypoint : undefined,
+  };
+}
+
 function resolveExtensionDirectories(kind: CapabilityExtensionKind) {
   const envKey = kind === 'plugin' ? 'XUANZHI_PLUGIN_DIRS' : 'XUANZHI_TOOL_DIRS';
   const folderName = kind === 'plugin' ? 'plugins' : 'tools';
@@ -125,6 +187,11 @@ function scanDirectory(root: string, kind: CapabilityExtensionKind): CapabilityE
         description,
         tags: Array.isArray(json.tags) ? json.tags : [],
         entry: json.entry,
+        inputSchema: isRecord(json.inputSchema) ? json.inputSchema : undefined,
+        outputSchema: isRecord(json.outputSchema) ? json.outputSchema : undefined,
+        permissions: normalizePermissions(json.permissions),
+        confirmation: normalizeConfirmation(json.confirmation),
+        runtime: normalizeRuntime(json.runtime),
         sourcePath: existsSync(manifestPath)
           ? manifestPath
           : existsSync(fallbackManifestPath)

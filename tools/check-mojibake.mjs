@@ -5,6 +5,8 @@ const roots = [
   'apps/web/src',
   'apps/web/dist',
   'apps/api/src',
+  'capabilities',
+  'docs',
   'packages/shared/src',
   'deploy',
   'templates/agents/openclaw',

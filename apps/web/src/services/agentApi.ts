@@ -1,4 +1,4 @@
-import { authFetch } from './apiClient';
+﻿import { authFetch } from './apiClient';
 import type { Agent, AgentModelConfig, AgentTemplate, ModelOptionsResponse, ModelProbeResponse, Task, XuanzhiAgentProfile } from '../types/protocol';
 
 export type SkillCatalogItem = {
@@ -35,12 +35,52 @@ export type CapabilityExtensionItem = {
   description: string;
   tags: string[];
   entry?: string;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  permissions?: Array<{ scope: string; reason: string; required?: boolean }>;
+  confirmation?: {
+    required: boolean;
+    reason?: string;
+    riskLevel?: 'low' | 'medium' | 'high';
+    actions?: string[];
+  };
+  runtime?: {
+    executor?: string;
+    implemented?: boolean;
+    entrypoint?: string;
+  };
   sourcePath?: string;
 };
 
 export type RegisteredAgentExtension = CapabilityExtensionItem & {
   enabled?: boolean;
   registeredAt?: string;
+  updatedAt?: string;
+};
+
+export type CapabilityBundleItem = {
+  slug: string;
+  name: string;
+  version: string;
+  summary: string;
+  description: string;
+  tags: string[];
+  category: string;
+  useWhen: string[];
+  dependencies: {
+    skills: string[];
+    tools: string[];
+    plugins: string[];
+  };
+  workflow: string[];
+  outputs: string[];
+  installMode: 'template';
+  sourcePath?: string;
+};
+
+export type InstalledAgentBundle = CapabilityBundleItem & {
+  enabled?: boolean;
+  installedAt?: string;
   updatedAt?: string;
 };
 
@@ -162,7 +202,7 @@ export function openMainTask(agentId: string) {
   });
 }
 
-export function createConversation(agentId: string, title = '新对话') {
+export function createConversation(agentId: string, title = 'æ–°å¯¹è¯') {
   return authFetch<Task>(`/api/agents/${agentId}/conversations`, {
     method: 'POST',
     body: JSON.stringify({ title }),
@@ -215,6 +255,11 @@ export function listCapabilityExtensions(query = '') {
   return authFetch<{ results: CapabilityExtensionItem[]; bins: string[] }>(`/api/capabilities/extensions${suffix}`);
 }
 
+export function listCapabilityBundles(query = '') {
+  const suffix = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  return authFetch<{ results: CapabilityBundleItem[]; bins: string[] }>(`/api/capabilities/bundles${suffix}`);
+}
+
 export function listAgentExtensions(agentId: string) {
   return authFetch<{
     ok: boolean;
@@ -230,6 +275,25 @@ export function registerAgentExtension(agentId: string, extension: Pick<Capabili
     {
       method: 'POST',
       body: JSON.stringify(extension),
+    },
+  );
+}
+
+export function listAgentBundles(agentId: string) {
+  return authFetch<{ ok: boolean; bundles: InstalledAgentBundle[] }>(`/api/agents/${agentId}/bundles`);
+}
+
+export function installAgentBundle(agentId: string, slug: string) {
+  return authFetch<{
+    ok: boolean;
+    installed: InstalledAgentBundle;
+    bundles: InstalledAgentBundle[];
+    installedSkill?: InstalledAgentSkill;
+  }>(
+    `/api/agents/${agentId}/bundles/install`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ slug }),
     },
   );
 }

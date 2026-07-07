@@ -1,0 +1,44 @@
+{
+  "slug": "calendar-planner",
+  "name": "日程规划连接器",
+  "version": "0.1.0",
+  "summary": "预留日程读取、空闲时间查询和待确认日程创建入口。",
+  "description": "用于后续接入本地或第三方日历。创建、修改或发送邀请前必须让用户确认参与人、时间、地点和内容。",
+  "tags": ["日程", "会议", "提醒", "确认"],
+  "entry": "calendar.read,calendar.availability,calendar.create",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "action": { "type": "string", "enum": ["read", "availability", "createDraft"] },
+      "timeRange": { "type": "string" },
+      "attendees": { "type": "array", "items": { "type": "string" } },
+      "title": { "type": "string" }
+    },
+    "required": ["action"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "events": { "type": "array" },
+      "draft": { "type": "object" },
+      "confirmationRequired": { "type": "boolean" }
+    },
+    "required": ["ok"]
+  },
+  "permissions": [
+    { "scope": "calendar.read", "reason": "Read user-authorized calendar availability.", "required": true },
+    { "scope": "calendar.write", "reason": "Create or update only user-confirmed events.", "required": true }
+  ],
+  "confirmation": {
+    "required": true,
+    "riskLevel": "high",
+    "reason": "Calendar writes can invite people or change commitments.",
+    "actions": ["calendar.create", "calendar.update", "calendar.invite"]
+  },
+  "runtime": {
+    "executor": "planned",
+    "implemented": false,
+    "entrypoint": "calendar.read,calendar.availability,calendar.create"
+  }
+}

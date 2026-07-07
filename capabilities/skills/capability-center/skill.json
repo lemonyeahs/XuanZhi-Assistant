@@ -1,0 +1,11 @@
+{
+  "slug": "capability-center",
+  "name": "能力中心",
+  "version": "1.0.0",
+  "category": "system",
+  "summary": "让 Agent 发现、安装和配置能力中心中的技能、工具与插件。",
+  "description": "当用户提到能力中心、安装技能、添加工具、配置插件、寻找某类能力或扩展当前 Agent 时使用。本技能定义能力发现、候选推荐、权限确认、安装注册和状态回报流程。",
+  "tags": ["能力中心", "技能安装", "工具注册", "插件配置", "权限确认"],
+  "riskLevel": "medium",
+  "allowedRoles": ["user", "admin"]
+}

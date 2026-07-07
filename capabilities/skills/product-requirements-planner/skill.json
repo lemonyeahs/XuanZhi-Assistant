@@ -1,0 +1,11 @@
+{
+  "slug": "product-requirements-planner",
+  "name": "产品需求拆解",
+  "version": "1.0.0",
+  "category": "productivity",
+  "summary": "把模糊想法、用户反馈或业务目标拆成需求背景、用户故事、范围边界和验收标准。",
+  "description": "用于产品方案、迭代规划、需求评审和跨团队沟通，帮助把想法沉淀为可执行的 PRD 骨架。",
+  "tags": ["产品", "PRD", "需求", "验收标准"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

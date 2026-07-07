@@ -237,6 +237,18 @@ const gateway = vi.hoisted(() => {
               },
             });
           }
+          if (input.message.includes('Mirror assistant stream')) {
+            emit('agent', {
+              sessionKey: input.sessionKey,
+              stream: 'assistant',
+              data: { text: `OpenClaw response: ${input.message}` },
+            });
+            emit('agent', {
+              sessionKey: input.sessionKey,
+              stream: 'assistant',
+              data: { text: `OpenClaw response: ${input.message}` },
+            });
+          }
           if (input.message.includes('Realtime failed tool')) {
             emit('agent', {
               sessionKey: input.sessionKey,
@@ -1469,6 +1481,31 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     expect(events.map((event) => event.type)).toContain('agent.answer.created');
   });
 
+  it('does not duplicate visible text from mirrored agent assistant streams', async () => {
+    const userA = await login(app, 'alice');
+    const task = await createTask(app, userA.token, 'Mirror assistant stream');
+
+    await sendUserMessage(app, userA.token, task.id, task.userInput);
+
+    await waitForCondition(async () => {
+      const taskResponse = await app.inject({
+        method: 'GET',
+        url: `/api/tasks/${task.id}`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+      expect(taskResponse.json<Task>().status).toBe('completed');
+    });
+
+    const messagesResponse = await app.inject({
+      method: 'GET',
+      url: `/api/tasks/${task.id}/messages`,
+      headers: { authorization: `Bearer ${userA.token}` },
+    });
+    const assistant = messagesResponse.json<Message[]>().find((message) => message.role === 'assistant');
+
+    expect(assistant?.content).toBe('OpenClaw response: Mirror assistant stream');
+  });
+
   it('syncs and reads all OpenClaw agent profile bootstrap files', async () => {
     const userA = await login(app, 'alice');
     const agentId = userA.agent?.id;
@@ -2379,9 +2416,59 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
         status: 'error',
       }),
     ]);
+    expect(messages[1]?.toolCalls).toEqual([
+      expect.objectContaining({
+        id: 'tool-realtime-fail',
+        name: 'web_search',
+        arguments: expect.objectContaining({ query: 'latest docs' }),
+        result: expect.stringContaining('missing_api_key'),
+        status: 'error',
+        isError: true,
+      }),
+    ]);
   });
 
-  it('backfills realtime assistant tool failures from OpenClaw disk history before refresh', async () => {
+  it('backfills tool failures from OpenClaw disk history without replacing streamed text', async () => {
+    const userA = await login(app, 'alice');
+    const task = await createTask(app, userA.token, 'Disk failed tool');
+
+    await sendUserMessage(app, userA.token, task.id, task.userInput);
+
+    await waitForCondition(async () => {
+      const taskResponse = await app.inject({
+        method: 'GET',
+        url: `/api/tasks/${task.id}`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+      expect(taskResponse.json<Task>().status).toBe('completed');
+    });
+
+    const messagesResponse = await app.inject({
+      method: 'GET',
+      url: `/api/tasks/${task.id}/messages`,
+      headers: { authorization: `Bearer ${userA.token}` },
+    });
+    const messages = messagesResponse.json<Message[]>();
+    expect(messages.map((message) => message.role)).toEqual(['user', 'assistant']);
+    expect(messages[1]?.content).toBe('OpenClaw response: Disk failed tool');
+    expect(messages[1]?.toolCalls).toEqual([
+      expect.objectContaining({
+        id: 'tool-disk-fail',
+        name: 'web_fetch',
+        status: 'error',
+        result: expect.stringContaining('blocked'),
+      }),
+    ]);
+    expect(messages[1]?.planSteps).toEqual([
+      expect.objectContaining({
+        id: 'tool-disk-fail',
+        text: expect.stringContaining('web_fetch'),
+        status: 'error',
+      }),
+    ]);
+  });
+
+  it('surfaces disk tool failures while a run is still streaming', async () => {
     const userA = await login(app, 'alice');
     const task = await createTask(app, userA.token, 'Disk failed tool');
 
@@ -2544,7 +2631,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     expect(rejectedConversation.statusCode).toBe(404);
   });
 
-  it('serves the preset skill catalog without the global OpenClaw skill gateway', async () => {
+  it('serves the built-in file-backed skill catalog without the global OpenClaw skill gateway', async () => {
     const userA = await login(app, 'alice');
     const response = await app.inject({
       method: 'GET',
@@ -2553,16 +2640,16 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json<{ results: Array<{ slug: string; skillMarkdown?: string }> }>().results).toEqual(
+    expect(response.json<{ results: Array<{ slug: string; source?: string; skillMarkdown?: string }> }>().results).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ slug: 'email-drafting-assistant' }),
+        expect.objectContaining({ slug: 'email-drafting-assistant', source: 'builtin' }),
       ]),
     );
     expect(response.json<{ results: Array<{ skillMarkdown?: string }> }>().results[0]).not.toHaveProperty('skillMarkdown');
     expect(gateway.calls.some((call) => call.method.startsWith('skills.'))).toBe(false);
   });
 
-  it('serves parsed preset skill details without exposing raw skill markdown', async () => {
+  it('serves parsed built-in skill details without exposing raw skill markdown', async () => {
     const userA = await login(app, 'alice');
     const response = await app.inject({
       method: 'GET',
@@ -2573,6 +2660,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
       slug: 'email-drafting-assistant',
+      source: 'builtin',
       markdownOverview: expect.any(String),
       markdownSections: expect.arrayContaining([
         expect.objectContaining({ title: expect.any(String), content: expect.any(String) }),
@@ -2648,6 +2736,19 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
         kind: 'tool',
         slug: 'mail-connector',
         name: '邮箱连接器',
+        inputSchema: expect.objectContaining({ type: 'object' }),
+        outputSchema: expect.objectContaining({ type: 'object' }),
+        permissions: expect.arrayContaining([
+          expect.objectContaining({ scope: 'mail.read' }),
+          expect.objectContaining({ scope: 'mail.send' }),
+        ]),
+        confirmation: expect.objectContaining({
+          required: true,
+          riskLevel: 'high',
+        }),
+        runtime: expect.objectContaining({
+          implemented: false,
+        }),
       });
     } finally {
       await extensionApp.close();
@@ -2698,7 +2799,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     }
   });
 
-  it('installs preset skills into the owning agent sidecar and starts an unprepared container', async () => {
+  it('installs built-in file-backed skills into the owning agent sidecar and starts an unprepared container', async () => {
     const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
     globalThis.fetch = vi.fn(async (input, init) => {
       const url = String(input);

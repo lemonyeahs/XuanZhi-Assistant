@@ -9,6 +9,7 @@ export type AgentStep = {
   type?: string;
   title?: string;
   rawName?: string;
+  detail?: string;
   command?: string;
   status: AgentStepStatus;
   stdout?: string;
@@ -56,6 +57,7 @@ export type NormalizedAgentMessage = {
 };
 
 const codeFencePattern = /```([^\n`]*)\n([\s\S]*?)```/g;
+const markdownFenceLanguages = new Set(['markdown', 'md', 'mdx', 'gfm']);
 const imageExtensions = new Set(['.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp']);
 const downloadableExtensions = [
   'csv',
@@ -165,6 +167,17 @@ function extractLanguage(meta: string): string | undefined {
   const firstToken = meta.trim().split(/\s+/)[0];
   if (!firstToken || firstToken.includes('=')) return undefined;
   return firstToken;
+}
+
+function isMarkdownFenceLanguage(language?: string) {
+  return Boolean(language && markdownFenceLanguages.has(language.toLowerCase()));
+}
+
+function removeExtractableCodeFences(content: string) {
+  return content.replace(codeFencePattern, (full, meta: string) => {
+    const language = extractLanguage(meta);
+    return isMarkdownFenceLanguage(language) ? full : '';
+  });
 }
 
 function inferFileNameFromCommand(command?: string): string | undefined {
@@ -293,6 +306,7 @@ export function extractCodeBlocks(content: string, steps: AgentStep[] = []): Age
     const language = extractLanguage(match[1] ?? '');
     const code = (match[2] ?? '').trimEnd();
     if (!code) continue;
+    if (isMarkdownFenceLanguage(language)) continue;
 
     blocks.push({
       id: `code-${index}`,
@@ -370,7 +384,7 @@ function removeRunResultSection(content: string) {
 
 export function extractFinalAnswer(content: string, taskId?: string): string {
   const withoutRawPayloads = stripRawToolPayloads(content);
-  const withoutCode = removeRunResultSection(withoutRawPayloads).replace(codeFencePattern, '').trim();
+  const withoutCode = removeExtractableCodeFences(removeRunResultSection(withoutRawPayloads)).trim();
   const filtered = withoutCode
     .split(/\r?\n/)
     .filter((line) => !isInternalEventLine(line))
@@ -423,6 +437,7 @@ export function normalizeToolCallStep(toolCall: MessageToolCall, messageStatus?:
     id: toolCall.id,
     type,
     rawName,
+    detail: argumentSummary,
     command,
     status: normalizeToolCallStatus(toolCall, messageStatus),
     arguments: toolCall.arguments,
@@ -444,6 +459,7 @@ export function normalizeAgentStep(step: MessagePlanStep): AgentStep {
     id: step.id,
     type,
     rawName,
+    detail: rawName,
     command,
     status: normalizePlanStatus(step.status),
   };

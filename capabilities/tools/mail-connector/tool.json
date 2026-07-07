@@ -5,5 +5,45 @@
   "summary": "为邮件读取、搜索和发送确认提供工具配置入口。",
   "description": "预留给后续 OAuth、应用专用密码或 IMAP/SMTP 连接器使用。发送邮件前必须经过用户确认。",
   "tags": ["邮箱", "OAuth", "确认发送"],
-  "entry": "mail.read,mail.search,mail.send"
+  "entry": "mail.read,mail.search,mail.send",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "action": { "type": "string", "enum": ["read", "search", "sendDraft"] },
+      "query": { "type": "string" },
+      "draft": {
+        "type": "object",
+        "properties": {
+          "to": { "type": "array", "items": { "type": "string" } },
+          "subject": { "type": "string" },
+          "body": { "type": "string" }
+        }
+      }
+    },
+    "required": ["action"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "items": { "type": "array" },
+      "confirmationRequired": { "type": "boolean" }
+    },
+    "required": ["ok"]
+  },
+  "permissions": [
+    { "scope": "mail.read", "reason": "Read user-authorized mailbox messages for summarization and search.", "required": true },
+    { "scope": "mail.send", "reason": "Send only user-confirmed drafts.", "required": true }
+  ],
+  "confirmation": {
+    "required": true,
+    "riskLevel": "high",
+    "reason": "Sending email can contact external recipients and must be reviewed by the user.",
+    "actions": ["mail.send"]
+  },
+  "runtime": {
+    "executor": "planned",
+    "implemented": false,
+    "entrypoint": "mail.read,mail.search,mail.send"
+  }
 }

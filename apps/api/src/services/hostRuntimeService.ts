@@ -54,6 +54,17 @@ export function createHostRuntimeService(input: {
       : new Error('Timed out waiting for Agent sidecar health check');
   }
 
+  async function sidecarHasRequiredCapabilities(sidecarUrl: string) {
+    const client = new SidecarClient(sidecarUrl, config.runtime.sidecarRequestTimeoutMs);
+    try {
+      const health = await client.health(2_000);
+      const capabilities = new Set(health.capabilities ?? []);
+      return capabilities.has('capability-center.catalog') && capabilities.has('extensions.invoke');
+    } catch {
+      return false;
+    }
+  }
+
   return {
     listTemplates() {
       return builtinAgentTemplates;
@@ -62,6 +73,22 @@ export function createHostRuntimeService(input: {
     async prepareAgentContainer(agentId: string, templateId?: string) {
       const agent = requireAgent(agentId);
       const template = resolveTemplate(agent, templateId);
+      const existingContainerName = agent.containerName;
+      const existingSidecarUrl = agent.sidecarUrl?.trim() || agent.sidecarInternalUrl?.trim();
+      if (existingContainerName && existingSidecarUrl) {
+        const status = await hostRuntime.inspectAgentContainer(existingContainerName);
+        if (status.exists) {
+          const currentIsReady = status.running
+            ? await sidecarHasRequiredCapabilities(existingSidecarUrl)
+            : false;
+          if (!currentIsReady) {
+            if (status.running) {
+              await hostRuntime.stopAgentContainer(existingContainerName);
+            }
+            await hostRuntime.removeAgentContainer(existingContainerName);
+          }
+        }
+      }
       const ref = await hostRuntime.createAgentContainer({
         agent,
         template,

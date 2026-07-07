@@ -11,18 +11,24 @@ function hasMarkdownSyntax(content: string) {
 
 export function MarkdownContent({ content, streaming = false }: MarkdownContentProps) {
   if (!hasMarkdownSyntax(content)) {
-    return <p className="assistant-markdown assistant-plain-text">{content}</p>;
+    return (
+      <div className="assistant-markdown-frame">
+        <p className="assistant-markdown assistant-plain-text">{content}</p>
+      </div>
+    );
   }
 
   return (
-    <XMarkdown
-      className="assistant-markdown"
-      content={content}
-      streaming={{
-        hasNextChunk: streaming,
-        enableAnimation: streaming,
-        tail: streaming,
-      }}
-    />
+    <div className={streaming ? 'assistant-markdown-frame is-streaming' : 'assistant-markdown-frame'}>
+      <XMarkdown
+        className="assistant-markdown"
+        content={content}
+        streaming={{
+          hasNextChunk: streaming,
+          enableAnimation: streaming,
+          tail: streaming,
+        }}
+      />
+    </div>
   );
 }

@@ -1,0 +1,11 @@
+{
+  "slug": "contract-risk-checker",
+  "name": "合同风险审阅",
+  "version": "1.0.0",
+  "category": "document",
+  "summary": "审阅合同、协议和制度文本，提取义务、期限、违约责任和需要人工确认的风险点。",
+  "description": "适合用户上传合同、采购协议、合作备忘录或制度条款时使用。输出重点是结构化风险清单和待确认问题，不替代律师意见。",
+  "tags": ["合同", "风险", "条款", "审阅"],
+  "riskLevel": "medium",
+  "allowedRoles": ["user", "admin"]
+}

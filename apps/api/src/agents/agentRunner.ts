@@ -1,13 +1,14 @@
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import type { Agent, AgentEventStatus, MessagePlanStep, MessageStatus, Task } from '@xuanzhi/shared/protocol';
+import type { Agent, AgentEventStatus, MessagePlanStep, MessageStatus, MessageToolCall, Task } from '@xuanzhi/shared/protocol';
 
 import type { MemoryStore } from '../repositories/memoryStore.js';
 import type { StreamHub } from '../realtime/streamHub.js';
 import type { FileAssetService } from '../services/fileAssetService.js';
 import { toolCallToPlanStep } from '../services/sessionService.js';
 import type { SessionService } from '../services/sessionService.js';
+import { mergeRuntimeTextDelta } from '../runtime/textMerge.js';
 import { getOpenClawClient } from './openclawClient.js';
 import { syncAgentProfileFiles } from './profileFiles.js';
 import { createXuanzhiWorkspacePath } from './workspace.js';
@@ -142,17 +143,7 @@ async function ensureGatewaySession(
 }
 
 function mergeStreamText(current: string, incoming: string): string {
-  if (!incoming) return current;
-  if (!current) return incoming;
-  if (incoming.startsWith(current)) return incoming;
-  if (current.endsWith(incoming)) return current;
-  const maxOverlap = Math.min(current.length, incoming.length);
-  for (let overlap = maxOverlap; overlap > 0; overlap--) {
-    if (current.slice(-overlap) === incoming.slice(0, overlap)) {
-      return current + incoming.slice(overlap);
-    }
-  }
-  return current + incoming;
+  return mergeRuntimeTextDelta(current, incoming);
 }
 
 // ── Plan step helpers ──
@@ -174,20 +165,63 @@ function upsertStep(
   return { steps: [...steps, step], id };
 }
 
+function stringifyToolValue(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value && typeof value === 'object') {
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 function parseToolData(data: Record<string, unknown>): { id?: string; label: string; detail: string } {
   const id = (data.toolCallId ?? data.callId ?? data.tool_use_id ?? data.id) as string | undefined;
   const label = (data.toolName ?? data.name ?? data.function_name ?? data.tool ?? data.command ?? data.action) as string | undefined;
   const rawDetail = data.arguments ?? data.args ?? data.input ?? data.params ?? data.query ?? data.text ?? data.message ?? data.output ?? data.content ?? data.result ?? data.value ?? data.description ?? data.summary ?? data.title ?? data.path ?? data.url ?? data.file ?? data.pattern ?? data.keyword;
-  const detail = typeof rawDetail === 'string'
-    ? rawDetail
-    : rawDetail && typeof rawDetail === 'object'
-      ? JSON.stringify(rawDetail)
-      : undefined;
+  const detail = stringifyToolValue(rawDetail);
   return {
     id: typeof id === 'string' ? id : undefined,
     label: typeof label === 'string' ? label.replace(/^[^:]+:/, '') : 'OpenClaw tool',
     detail: typeof detail === 'string' ? detail.slice(0, 200) : '',
   };
+}
+
+function extractToolArguments(data: Record<string, unknown>): unknown {
+  const direct = data.arguments ?? data.args ?? data.input ?? data.params;
+  if (direct !== undefined) return direct;
+  const args: Record<string, unknown> = {};
+  for (const key of ['command', 'path', 'url', 'query', 'pattern', 'keyword', 'file']) {
+    if (data[key] !== undefined) args[key] = data[key];
+  }
+  return Object.keys(args).length ? args : undefined;
+}
+
+function extractToolResult(data: Record<string, unknown>): string | undefined {
+  for (const key of ['result', 'output', 'content', 'message', 'data', 'value', 'text', 'summary']) {
+    const value = stringifyToolValue(data[key]);
+    if (value?.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function upsertToolCall(toolCalls: MessageToolCall[], next: MessageToolCall): MessageToolCall[] {
+  const index = toolCalls.findIndex((item) => item.id === next.id);
+  if (index < 0) return [...toolCalls, next];
+  return toolCalls.map((item) => (
+    item.id === next.id
+      ? {
+          ...item,
+          ...next,
+          arguments: next.arguments ?? item.arguments,
+          result: next.result ?? item.result,
+          isError: next.isError ?? item.isError,
+        }
+      : item
+  ));
 }
 
 function isToolErrorData(data: Record<string, unknown>) {
@@ -551,22 +585,34 @@ function createAgentHelpers(task: Task, store: MemoryStore, stream: StreamHub) {
       return msg.id;
     },
 
-    updateStreamingMessage(messageId: string, content: string, planSteps?: MessagePlanStep[]): void {
+    updateStreamingMessage(
+      messageId: string,
+      content: string,
+      planSteps?: MessagePlanStep[],
+      toolCalls?: MessageToolCall[],
+    ): void {
       const updated = store.updateMessage(task.id, messageId, {
         content,
         status: 'streaming' as MessageStatus,
         planSteps,
+        toolCalls,
       });
       if (updated) {
         stream.broadcast(task.id, { type: 'message.updated', data: updated });
       }
     },
 
-    finalizeMessage(messageId: string, content: string, planSteps?: MessagePlanStep[]): void {
+    finalizeMessage(
+      messageId: string,
+      content: string,
+      planSteps?: MessagePlanStep[],
+      toolCalls?: MessageToolCall[],
+    ): void {
       const updated = store.updateMessage(task.id, messageId, {
         content,
         status: 'completed' as MessageStatus,
         planSteps,
+        toolCalls,
       });
       if (updated) {
         stream.broadcast(task.id, { type: 'message.updated', data: updated });
@@ -713,7 +759,10 @@ function streamResponse(
 ): Promise<string | null> {
   return new Promise((resolve, reject) => {
     let accumulatedText = '';
+    let fallbackAssistantText = '';
+    let seenChatText = false;
     let planSteps: MessagePlanStep[] = [];
+    let toolCalls: MessageToolCall[] = [];
     let stepCounter = 0;
     let finalizationTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -726,7 +775,12 @@ function streamResponse(
     }, ASSISTANT_RESPONSE_TIMEOUT);
 
     const broadcastSteps = () => {
-      helpers.updateStreamingMessage(messageId, accumulatedText, planSteps);
+      helpers.updateStreamingMessage(
+        messageId,
+        accumulatedText,
+        planSteps,
+        toolCalls.length ? toolCalls : undefined,
+      );
     };
 
     const finalizeAfterToolDrain = () => {
@@ -739,7 +793,12 @@ function streamResponse(
             s.status === 'running' ? { ...s, status: 'done' as const } : s,
           );
         }
-        helpers.finalizeMessage(messageId, accumulatedText, planSteps);
+        helpers.finalizeMessage(
+          messageId,
+          accumulatedText,
+          planSteps,
+          toolCalls.length ? toolCalls : undefined,
+        );
         resolve(accumulatedText);
       }, 50);
     };
@@ -752,8 +811,14 @@ function streamResponse(
       if (payload.state === 'delta') {
         const text = extractChatText(payload);
         if (text) {
+          seenChatText = true;
           accumulatedText = mergeStreamText(accumulatedText, text);
-          helpers.updateStreamingMessage(messageId, accumulatedText, planSteps);
+          helpers.updateStreamingMessage(
+            messageId,
+            accumulatedText,
+            planSteps,
+            toolCalls.length ? toolCalls : undefined,
+          );
         }
         return;
       }
@@ -762,7 +827,12 @@ function streamResponse(
         clearTimeout(timer);
         unsubChat();
         const text = extractChatText(payload);
-        if (text) accumulatedText = text;
+        if (text) {
+          seenChatText = true;
+          accumulatedText = text;
+        } else if (!seenChatText && fallbackAssistantText) {
+          accumulatedText = fallbackAssistantText;
+        }
         finalizeAfterToolDrain();
         return;
       }
@@ -775,8 +845,18 @@ function streamResponse(
         const reason = payload.errorMessage ?? `Agent ${payload.state}`;
         console.warn(`[OpenClawAgent] task ${taskId} ${payload.state}: ${reason}`);
         const text = extractChatText(payload);
-        if (text) accumulatedText = text;
-        helpers.finalizeMessage(messageId, accumulatedText, planSteps);
+        if (text) {
+          seenChatText = true;
+          accumulatedText = text;
+        } else if (!seenChatText && fallbackAssistantText) {
+          accumulatedText = fallbackAssistantText;
+        }
+        helpers.finalizeMessage(
+          messageId,
+          accumulatedText,
+          planSteps,
+          toolCalls.length ? toolCalls : undefined,
+        );
         resolve(accumulatedText);
       }
     });
@@ -788,12 +868,19 @@ function streamResponse(
 
       const { stream, data } = payload;
 
-      // "assistant" stream carries text chunks inside data — merge as regular text
+      // The agent assistant stream can carry provisional snapshots around tool calls.
+      // Prefer the chat stream for visible content; keep this only as a fallback.
       if (stream === 'assistant') {
         const text = extractRawText(data);
-        if (text) {
-          accumulatedText = mergeStreamText(accumulatedText, text);
-          helpers.updateStreamingMessage(messageId, accumulatedText, planSteps);
+        if (text && !seenChatText) {
+          fallbackAssistantText = mergeStreamText(fallbackAssistantText, text);
+          accumulatedText = fallbackAssistantText;
+          helpers.updateStreamingMessage(
+            messageId,
+            accumulatedText,
+            planSteps,
+            toolCalls.length ? toolCalls : undefined,
+          );
         }
         return;
       }
@@ -830,6 +917,12 @@ function streamResponse(
         const stepText = detail ? `${label}: ${detail}` : label;
         const result = upsertStep(planSteps, stepText, 'running', stepId);
         planSteps = result.steps;
+        toolCalls = upsertToolCall(toolCalls, {
+          id: stepId,
+          name: label,
+          arguments: extractToolArguments(data),
+          status: 'running',
+        });
         helpers.publishEvent('tool.started', label, 'running', detail);
         broadcastSteps();
         return;
@@ -840,6 +933,7 @@ function streamResponse(
       if (resultStreams.has(stream)) {
         const { id, label, detail } = parseToolData(data);
         const status = isToolErrorData(data) ? 'error' : 'done';
+        let stepId = id;
         if (id) {
           const idx = planSteps.findIndex((s) => s.id === id);
           if (idx >= 0) {
@@ -849,10 +943,22 @@ function streamResponse(
           // Mark most recent "running" step as done
           const lastRunning = [...planSteps].reverse().find((s) => s.status === 'running');
           if (lastRunning) {
+            stepId = lastRunning.id;
             planSteps = planSteps.map((s) =>
               s.id === lastRunning.id ? { ...s, status } : s,
             );
           }
+        }
+        if (stepId) {
+          const existing = toolCalls.find((item) => item.id === stepId);
+          toolCalls = upsertToolCall(toolCalls, {
+            id: stepId,
+            name: label || existing?.name || 'OpenClaw tool',
+            arguments: extractToolArguments(data) ?? existing?.arguments,
+            result: extractToolResult(data) ?? detail,
+            isError: status === 'error',
+            status,
+          });
         }
         helpers.publishEvent(
           status === 'error' ? 'tool.error' : 'tool.completed',
@@ -970,8 +1076,10 @@ async function applyDiskBackfillToMessage(input: {
         ? sessionMessages.slice(userIndex + 1).find((message) => message.role === 'assistant')
         : undefined;
       if (assistantMessage?.toolCalls?.length) {
+        const current = store.listMessages(task.id).find((message) => message.id === messageId);
+        const currentContent = current?.content?.trim();
         const updated = store.updateMessage(task.id, messageId, {
-          content: assistantMessage.content || undefined,
+          content: currentContent ? current?.content : assistantMessage.content || undefined,
           status: 'completed' as MessageStatus,
           toolCalls: assistantMessage.toolCalls,
           planSteps: assistantMessage.toolCalls.map((toolCall) => toolCallToPlanStep(toolCall)),

@@ -1,0 +1,11 @@
+{
+  "slug": "sql-data-investigator",
+  "name": "SQL 数据排查助手",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "根据表结构、样例数据和问题描述设计安全的 SQL 排查步骤和验证查询。",
+  "description": "用于排查数据异常、统计口径、漏数、重复数据和迁移校验。默认只生成只读查询，写入操作必须单独确认。",
+  "tags": ["SQL", "数据排查", "统计口径", "只读查询"],
+  "riskLevel": "medium",
+  "allowedRoles": ["user", "admin"]
+}

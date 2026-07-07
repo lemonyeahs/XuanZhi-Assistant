@@ -1,0 +1,32 @@
+{
+  "slug": "secure-communication-suite",
+  "name": "安全沟通能力包",
+  "version": "1.0.0",
+  "category": "security",
+  "summary": "面向邮件草拟、敏感材料初筛、合同风险和安全沟通的任务模板。",
+  "description": "适合外部邮件、合同材料、安全审查、密码材料初筛和需要确认后发送的沟通场景。",
+  "tags": ["安全", "邮件", "合同", "敏感材料", "确认"],
+  "useWhen": [
+    "用户需要草拟、审查或整理邮件。",
+    "用户提供合同、敏感材料或密码学相关资料并要求判断风险。",
+    "用户要求对外发送、同步或发布内容。",
+    "任务涉及收件人、附件、外部网络或凭据。"
+  ],
+  "dependencies": {
+    "skills": ["email-drafting-assistant", "crypto-material-triage", "contract-risk-checker", "security-threat-modeler"],
+    "tools": ["mail-connector", "calendar-planner"],
+    "plugins": ["knowledge-vault-sync"]
+  },
+  "workflow": [
+    "先判断材料敏感级别和是否需要用户授权。",
+    "整理沟通目的、收件人、附件、关键事实和风险点。",
+    "生成草稿，不直接发送。",
+    "涉及外部发送、同步、日程或知识库写入时先请求用户确认。"
+  ],
+  "outputs": [
+    "邮件或沟通草稿。",
+    "敏感信息与风险提示。",
+    "用户确认清单。",
+    "后续行动建议。"
+  ]
+}

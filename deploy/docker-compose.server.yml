@@ -34,8 +34,6 @@ services:
         condition: service_started
       redis:
         condition: service_started
-      openclaw-sidecar:
-        condition: service_healthy
     environment:
       HOST: 0.0.0.0
       PORT: 3000
@@ -74,9 +72,11 @@ services:
       - agent-net
 
   openclaw-sidecar:
+    profiles:
+      - dev-sidecar
     build:
-      context: ../templates/agents/openclaw
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: templates/agents/openclaw/Dockerfile
     image: xuanzhi/agent-openclaw:2026.6.10-baseline
     environment:
       WORKSPACE: /workspace
@@ -129,6 +129,5 @@ networks:
 
 volumes:
   api-data:
-  openclaw-sidecar-workspace:
   postgres-data:
   redis-data:

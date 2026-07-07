@@ -1,0 +1,42 @@
+{
+  "slug": "report-exporter",
+  "name": "报告导出插件",
+  "version": "0.1.0",
+  "summary": "预留把 Agent 输出整理为 Markdown、PDF、PPT 或归档包的插件入口。",
+  "description": "用于测试插件扫描和注册流程。后续可接入报告模板、文件导出、版本记录和下载链接生成。",
+  "tags": ["报告", "导出", "模板", "文件"],
+  "entry": "plugins/report-exporter",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "source": { "type": "string" },
+      "format": { "type": "string", "enum": ["markdown", "pdf", "pptx", "zip"] },
+      "template": { "type": "string" }
+    },
+    "required": ["source", "format"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "artifactPath": { "type": "string" },
+      "warnings": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["ok"]
+  },
+  "permissions": [
+    { "scope": "workspace.read", "reason": "Read report source files from the agent workspace.", "required": true },
+    { "scope": "workspace.write", "reason": "Write exported report artifacts.", "required": true }
+  ],
+  "confirmation": {
+    "required": false,
+    "riskLevel": "medium",
+    "reason": "Exports create files in the workspace and may include user-provided content.",
+    "actions": ["report.export"]
+  },
+  "runtime": {
+    "executor": "planned",
+    "implemented": false,
+    "entrypoint": "plugins/report-exporter"
+  }
+}

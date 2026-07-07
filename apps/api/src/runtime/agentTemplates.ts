@@ -8,7 +8,16 @@ export const builtinAgentTemplates: AgentTemplate[] = [
     image: 'xuanzhi/agent-openclaw:2026.6.10-baseline',
     imagePullPolicy: 'if-not-present',
     sidecarPort: 8787,
-    capabilities: ['chat', 'sessions', 'files', 'skills'],
+    capabilities: [
+      'chat',
+      'sessions',
+      'files',
+      'skills',
+      'capability-center',
+      'bundles',
+      'extensions',
+      'extensions.invoke',
+    ],
   },
 ];
 

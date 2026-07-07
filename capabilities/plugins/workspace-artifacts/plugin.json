@@ -5,5 +5,39 @@
   "summary": "登记 Agent 运行时生成的报告、图片、表格和代码产物。",
   "description": "用于把 Agent 容器内的生成文件同步到平台文件空间，并保留版本、来源任务和预览信息。",
   "tags": ["文件空间", "产物", "版本"],
-  "entry": "plugins/xuanzhi-artifacts"
+  "entry": "plugins/xuanzhi-artifacts",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "artifactPath": { "type": "string" },
+      "taskId": { "type": "string" },
+      "mimeType": { "type": "string" },
+      "metadata": { "type": "object" }
+    },
+    "required": ["artifactPath"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "assetId": { "type": "string" },
+      "previewUrl": { "type": "string" }
+    },
+    "required": ["ok"]
+  },
+  "permissions": [
+    { "scope": "workspace.read", "reason": "Read generated artifacts from the agent workspace.", "required": true },
+    { "scope": "file-space.write", "reason": "Register artifacts into the platform file space.", "required": true }
+  ],
+  "confirmation": {
+    "required": false,
+    "riskLevel": "medium",
+    "reason": "Generated files are copied into the user's workspace file space.",
+    "actions": ["artifact.register", "artifact.preview"]
+  },
+  "runtime": {
+    "executor": "planned",
+    "implemented": false,
+    "entrypoint": "plugins/xuanzhi-artifacts"
+  }
 }

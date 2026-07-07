@@ -1,0 +1,42 @@
+{
+  "slug": "table-profiler",
+  "name": "表格画像工具",
+  "version": "0.1.0",
+  "summary": "预留 CSV、Excel 和结构化表格的字段画像、质量检查和统计摘要入口。",
+  "description": "用于后续对用户授权上传的表格进行字段类型识别、缺失值统计、重复检查和基础分布分析。",
+  "tags": ["表格", "CSV", "Excel", "数据质量"],
+  "entry": "table.profile,table.quality,table.summary",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "path": { "type": "string" },
+      "checks": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["path"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "columns": { "type": "array" },
+      "quality": { "type": "object" },
+      "summary": { "type": "string" }
+    },
+    "required": ["ok"]
+  },
+  "permissions": [
+    { "scope": "files.read", "reason": "Read user-authorized spreadsheet and CSV files.", "required": true },
+    { "scope": "workspace.write", "reason": "Optionally write profiling reports back to the workspace.", "required": false }
+  ],
+  "confirmation": {
+    "required": false,
+    "riskLevel": "low",
+    "reason": "Read-only profiling is low risk; workspace writes should be surfaced to the user.",
+    "actions": ["table.profile", "table.quality", "table.summary"]
+  },
+  "runtime": {
+    "executor": "sidecar",
+    "implemented": true,
+    "entrypoint": "table.profile,table.quality,table.summary"
+  }
+}

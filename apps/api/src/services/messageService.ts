@@ -235,7 +235,13 @@ export function createMessageService(
         (toolCallCount(current) > 0 && toolCallCount(next) === 0)
         || (planStepCount(current) > 0 && planStepCount(next) === 0)
       ) {
-        const merged = current.content.trim() ? current : { ...current, content: next.content };
+        const nextIsPureFinalAnswer = next.status === 'completed'
+          && toolCallCount(next) === 0
+          && planStepCount(next) === 0
+          && next.content.trim();
+        const merged = nextIsPureFinalAnswer
+          ? { ...current, status: next.status, content: next.content }
+          : current.content.trim() ? current : { ...current, content: next.content };
         return parentMessageId ? { ...merged, parentMessageId } : merged;
       }
 
@@ -250,7 +256,7 @@ export function createMessageService(
       return { ...message, parentMessageId };
     });
 
-    for (const message of [...diskMessages, ...localMessages]) {
+    for (const message of [...localMessages, ...diskMessages]) {
       if (seenIds.has(message.id)) {
         continue;
       }

@@ -12,9 +12,10 @@ RUN apt-get update \
   && mkdir -p /app/sidecar /workspace \
   && chown -R node:node /app /workspace
 
-COPY --chown=node:node sidecar /app/sidecar
-COPY --chown=node:node start.sh /app/start.sh
-COPY --chown=node:node agent.json /app/agent.json
+COPY --chown=node:node templates/agents/openclaw/sidecar /app/sidecar
+COPY --chown=node:node templates/agents/openclaw/start.sh /app/start.sh
+COPY --chown=node:node templates/agents/openclaw/agent.json /app/agent.json
+COPY --chown=node:node capabilities /app/capabilities
 
 RUN chmod +x /app/start.sh
 

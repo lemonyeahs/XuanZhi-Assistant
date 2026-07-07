@@ -2,15 +2,16 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { dirname, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 
 const host = process.env.SIDECAR_HOST ?? '0.0.0.0';
 const port = Number(process.env.SIDECAR_PORT ?? 8787);
 const workspace = process.env.WORKSPACE ?? '/workspace';
 const gatewayUrl = `ws://${process.env.OPENCLAW_GATEWAY_HOST ?? '127.0.0.1'}:${process.env.OPENCLAW_GATEWAY_PORT ?? '18789'}`;
 const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-token';
+const capabilityRoot = process.env.XUANZHI_CAPABILITY_ROOT ?? '/app/capabilities';
 const sidecarProtocolVersion = 1;
-const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'extensions.register', 'extensions.status', 'model.configure'];
+const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'extensions.register', 'extensions.status', 'extensions.invoke', 'bundles.install', 'bundles.status', 'capability-center.catalog', 'capability-center.install', 'model.configure'];
 const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
 const sessionLedgerWriteQueues = new Map();
 
@@ -173,6 +174,222 @@ function safeSkillSlug(value) {
   return slug;
 }
 
+function normalizeSlug(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+async function readFileIfExists(path) {
+  try {
+    return await readFile(path, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+async function readJsonIfExists(path) {
+  const text = await readFileIfExists(path);
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
+function firstHeading(markdown) {
+  return String(markdown || '').match(/^#\s+(.+)$/m)?.[1]?.trim();
+}
+
+function firstParagraph(markdown) {
+  return String(markdown || '')
+    .replace(/^---[\s\S]*?\n---/, '')
+    .split(/\n\s*\n/)
+    .map((block) => block.trim())
+    .find((block) => block && !block.startsWith('#'))
+    ?.replace(/\s+/g, ' ')
+    .slice(0, 260);
+}
+
+function isPlainRecord(value) {
+  return value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function publicExtensionFields(json) {
+  return {
+    inputSchema: isPlainRecord(json.inputSchema) ? json.inputSchema : undefined,
+    outputSchema: isPlainRecord(json.outputSchema) ? json.outputSchema : undefined,
+    permissions: Array.isArray(json.permissions) ? json.permissions : undefined,
+    confirmation: isPlainRecord(json.confirmation) ? json.confirmation : undefined,
+    runtime: isPlainRecord(json.runtime) ? json.runtime : undefined,
+  };
+}
+
+function publicBundleFields(json) {
+  const dependencies = isPlainRecord(json.dependencies) ? json.dependencies : {};
+  return {
+    useWhen: Array.isArray(json.useWhen) ? json.useWhen.map(String).filter(Boolean) : [],
+    dependencies: {
+      skills: Array.isArray(dependencies.skills) ? dependencies.skills.map(String).filter(Boolean) : Array.isArray(json.skillSlugs) ? json.skillSlugs.map(String).filter(Boolean) : [],
+      tools: Array.isArray(dependencies.tools) ? dependencies.tools.map(String).filter(Boolean) : Array.isArray(json.tools) ? json.tools.map(String).filter(Boolean) : [],
+      plugins: Array.isArray(dependencies.plugins) ? dependencies.plugins.map(String).filter(Boolean) : Array.isArray(json.plugins) ? json.plugins.map(String).filter(Boolean) : [],
+    },
+    workflow: Array.isArray(json.workflow) ? json.workflow.map(String).filter(Boolean) : [],
+    outputs: Array.isArray(json.outputs) ? json.outputs.map(String).filter(Boolean) : [],
+    installMode: 'template',
+  };
+}
+
+async function scanCapabilityFolder(kind, folderName, manifestName) {
+  const root = resolve(capabilityRoot, folderName);
+  let entries = [];
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const items = [];
+  for (const entry of entries.filter((item) => item.isDirectory())) {
+    const folderSlug = normalizeSlug(entry.name);
+    const dir = join(root, entry.name);
+    const manifest = await readJsonIfExists(join(dir, manifestName));
+    const fallback = await readJsonIfExists(join(dir, 'capability.json'));
+    const json = Object.keys(manifest).length ? manifest : fallback;
+    const readme = await readFileIfExists(join(dir, 'README.md'));
+    const markdown = kind === 'skill' ? await readFileIfExists(join(dir, 'SKILL.md')) : readme;
+    if (!Object.keys(json).length && !markdown && !readme) continue;
+
+    const slug = normalizeSlug(json.slug || json.id || folderSlug);
+    if (!slug) continue;
+    const description = json.description || json.descrbtion || firstParagraph(markdown || readme) || '';
+    items.push({
+      slug,
+      kind,
+      name: json.displayName || json.title || json.name || firstHeading(markdown || readme) || entry.name,
+      version: json.version || '1.0.0',
+      summary: json.summary || description,
+      description,
+      category: json.category || 'general',
+      riskLevel: json.riskLevel || 'medium',
+      tags: Array.isArray(json.tags) ? json.tags : [],
+      entry: json.entry,
+      sourcePath: dir,
+      ...(kind === 'skill' ? { skillMarkdown: markdown } : kind === 'bundle' ? publicBundleFields(json) : publicExtensionFields(json)),
+    });
+  }
+  return items;
+}
+
+async function listCapabilityCenter(query = '') {
+  const [skills, tools, plugins, bundles] = await Promise.all([
+    scanCapabilityFolder('skill', 'skills', 'skill.json'),
+    scanCapabilityFolder('tool', 'tools', 'tool.json'),
+    scanCapabilityFolder('plugin', 'plugins', 'plugin.json'),
+    scanCapabilityFolder('bundle', 'bundles', 'bundle.json'),
+  ]);
+  const normalized = String(query || '').trim().toLowerCase();
+  const items = [...skills, ...tools, ...plugins, ...bundles]
+    .sort((left, right) => `${left.kind}:${left.name}`.localeCompare(`${right.kind}:${right.name}`, 'zh-Hans-CN'));
+  if (!normalized) return items.map(stripCapabilityInstallPayload);
+  return items
+    .filter((item) => [
+      item.kind,
+      item.slug,
+      item.name,
+      item.summary,
+      item.description,
+      item.entry || '',
+      ...(item.useWhen || []),
+      ...(item.dependencies?.skills || []),
+      ...(item.dependencies?.tools || []),
+      ...(item.dependencies?.plugins || []),
+      ...(item.tags || []),
+    ].join('\n').toLowerCase().includes(normalized))
+    .map(stripCapabilityInstallPayload);
+}
+
+function stripCapabilityInstallPayload(item) {
+  const { skillMarkdown, ...publicItem } = item;
+  return publicItem;
+}
+
+async function getCapabilityCenterItem(kind, slug) {
+  const normalizedKind = String(kind || '').trim();
+  const normalizedSlug = normalizeSlug(slug);
+  const items = await Promise.all([
+    scanCapabilityFolder('skill', 'skills', 'skill.json'),
+    scanCapabilityFolder('tool', 'tools', 'tool.json'),
+    scanCapabilityFolder('plugin', 'plugins', 'plugin.json'),
+    scanCapabilityFolder('bundle', 'bundles', 'bundle.json'),
+  ]).then((groups) => groups.flat());
+  return items.find((item) => item.kind === normalizedKind && item.slug === normalizedSlug);
+}
+
+async function installCapabilityCenterItem(body) {
+  const kind = String(body.kind || '').trim();
+  const slug = safeSkillSlug(body.slug);
+  const item = await getCapabilityCenterItem(kind, slug);
+  if (!item) {
+    throw new Error(`Capability not found: ${kind}:${slug}`);
+  }
+  if (kind === 'skill') {
+    if (!item.skillMarkdown?.trim()) {
+      throw new Error(`Skill has no SKILL.md content: ${slug}`);
+    }
+    return {
+      ok: true,
+      kind,
+      installed: await installSkill({
+        slug: item.slug,
+        name: item.name,
+        version: item.version,
+        category: item.category,
+        summary: item.summary,
+        skillMarkdown: item.skillMarkdown,
+      }),
+    };
+  }
+  if (kind === 'tool' || kind === 'plugin') {
+    return {
+      ok: true,
+      kind,
+      registered: await registerExtension(item),
+    };
+  }
+  if (kind === 'bundle') {
+    return {
+      ok: true,
+      kind,
+      installed: await installBundle(item),
+    };
+  }
+  throw new Error(`Invalid capability kind: ${kind}`);
+}
+
+async function ensureSystemSkillsInstalled() {
+  const required = [
+    { kind: 'skill', slug: 'capability-center' },
+  ];
+  const installed = [];
+  const index = await readSkillIndex();
+  for (const item of required) {
+    if (index.installed.some((skill) => skill.slug === item.slug && skill.enabled !== false)) {
+      continue;
+    }
+    try {
+      const result = await installCapabilityCenterItem(item);
+      installed.push(result.installed?.installed?.slug || item.slug);
+    } catch {
+      // Keep startup resilient; the bootstrap context still exposes the sidecar catalog endpoints.
+    }
+  }
+  return installed;
+}
+
 async function readSkillIndex() {
   try {
     const parsed = JSON.parse(await readWorkspaceFile('config/skills.json'));
@@ -205,6 +422,22 @@ async function writeExtensionIndex(index) {
   await writeWorkspaceFile('config/extensions.json', JSON.stringify(index, null, 2));
 }
 
+async function readBundleIndex() {
+  try {
+    const parsed = JSON.parse(await readWorkspaceFile('config/bundles.json'));
+    return {
+      version: 1,
+      bundles: Array.isArray(parsed.bundles) ? parsed.bundles : [],
+    };
+  } catch {
+    return { version: 1, bundles: [] };
+  }
+}
+
+async function writeBundleIndex(index) {
+  await writeWorkspaceFile('config/bundles.json', JSON.stringify(index, null, 2));
+}
+
 function normalizeSkillForIndex(skill) {
   const slug = safeSkillSlug(skill.slug);
   return {
@@ -224,6 +457,22 @@ function normalizeExtensionForIndex(extension) {
   if (kind !== 'plugin' && kind !== 'tool') {
     throw new Error(`Invalid extension kind: ${extension.kind}`);
   }
+  const copyRecord = (value) => (
+    value && typeof value === 'object' && !Array.isArray(value) ? value : undefined
+  );
+  const permissions = Array.isArray(extension.permissions)
+    ? extension.permissions
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        scope: String(item.scope || '').trim(),
+        reason: String(item.reason || '').trim(),
+        required: typeof item.required === 'boolean' ? item.required : undefined,
+      }))
+      .filter((item) => item.scope && item.reason)
+    : undefined;
+  const confirmation = copyRecord(extension.confirmation);
+  const runtime = copyRecord(extension.runtime);
+
   return {
     slug,
     kind,
@@ -233,9 +482,86 @@ function normalizeExtensionForIndex(extension) {
     description: String(extension.description || ''),
     tags: Array.isArray(extension.tags) ? extension.tags.map(String) : [],
     entry: extension.entry ? String(extension.entry) : undefined,
+    inputSchema: copyRecord(extension.inputSchema),
+    outputSchema: copyRecord(extension.outputSchema),
+    permissions: permissions?.length ? permissions : undefined,
+    confirmation: confirmation
+      ? {
+        required: confirmation.required === true,
+        reason: confirmation.reason ? String(confirmation.reason) : undefined,
+        riskLevel: ['low', 'medium', 'high'].includes(confirmation.riskLevel) ? confirmation.riskLevel : undefined,
+        actions: Array.isArray(confirmation.actions) ? confirmation.actions.map(String).filter(Boolean) : undefined,
+      }
+      : undefined,
+    runtime: runtime
+      ? {
+        executor: runtime.executor ? String(runtime.executor) : undefined,
+        implemented: typeof runtime.implemented === 'boolean' ? runtime.implemented : undefined,
+        entrypoint: runtime.entrypoint ? String(runtime.entrypoint) : undefined,
+      }
+      : undefined,
     enabled: extension.enabled !== false,
     registeredAt: extension.registeredAt || new Date().toISOString(),
   };
+}
+
+function normalizeBundleForIndex(bundle) {
+  const slug = safeSkillSlug(bundle.slug);
+  const dependencies = isPlainRecord(bundle.dependencies) ? bundle.dependencies : {};
+  return {
+    slug,
+    name: String(bundle.name || slug),
+    version: String(bundle.version || '1.0.0'),
+    summary: String(bundle.summary || ''),
+    description: String(bundle.description || ''),
+    category: String(bundle.category || 'workflow'),
+    tags: Array.isArray(bundle.tags) ? bundle.tags.map(String) : [],
+    useWhen: Array.isArray(bundle.useWhen) ? bundle.useWhen.map(String).filter(Boolean) : [],
+    dependencies: {
+      skills: Array.isArray(dependencies.skills) ? dependencies.skills.map(String).filter(Boolean) : [],
+      tools: Array.isArray(dependencies.tools) ? dependencies.tools.map(String).filter(Boolean) : [],
+      plugins: Array.isArray(dependencies.plugins) ? dependencies.plugins.map(String).filter(Boolean) : [],
+    },
+    workflow: Array.isArray(bundle.workflow) ? bundle.workflow.map(String).filter(Boolean) : [],
+    outputs: Array.isArray(bundle.outputs) ? bundle.outputs.map(String).filter(Boolean) : [],
+    installMode: 'template',
+    enabled: bundle.enabled !== false,
+    installedAt: bundle.installedAt || new Date().toISOString(),
+  };
+}
+
+function bundleSkillMarkdown(bundle) {
+  const dependencies = bundle.dependencies || { skills: [], tools: [], plugins: [] };
+  return [
+    `# ${bundle.name}`,
+    '',
+    bundle.summary || bundle.description || '能力包模板。',
+    '',
+    '## 使用时机',
+    '',
+    ...(bundle.useWhen?.length ? bundle.useWhen.map((item) => `- ${item}`) : ['- 当用户任务与本能力包描述匹配时使用。']),
+    '',
+    '## 依赖能力',
+    '',
+    `- 技能：${dependencies.skills?.length ? dependencies.skills.join(', ') : '无'}`,
+    `- 工具：${dependencies.tools?.length ? dependencies.tools.join(', ') : '无'}`,
+    `- 插件：${dependencies.plugins?.length ? dependencies.plugins.join(', ') : '无'}`,
+    '',
+    '## 工作流',
+    '',
+    ...(bundle.workflow?.length ? bundle.workflow.map((item, index) => `${index + 1}. ${item}`) : ['1. 先检查当前已安装技能与已注册扩展。', '2. 只调用 runtime.implemented=true 的工具或插件。', '3. 缺失能力时先向用户说明并建议安装。']),
+    '',
+    '## 输出要求',
+    '',
+    ...(bundle.outputs?.length ? bundle.outputs.map((item) => `- ${item}`) : ['- 说明使用了哪些技能、工具或插件。', '- 区分事实、推断、风险和待确认事项。']),
+    '',
+    '## 边界',
+    '',
+    '- 能力包是任务模板，不是子 Agent。',
+    '- 能力包安装不等于所有工具都可真实执行；必须以 Registered Tools and Plugins 中的 runtime.implemented 为准。',
+    '- 涉及发送、写入、同步、外部网络或敏感信息时，必须先让用户确认。',
+    '',
+  ].join('\n');
 }
 
 async function registerExtension(body) {
@@ -254,6 +580,167 @@ async function registerExtension(body) {
     configPath: 'config/extensions.json',
     restartRequired: false,
   };
+}
+
+async function installBundle(body) {
+  const source = body?.dependencies
+    ? body
+    : body?.slug
+      ? await getCapabilityCenterItem('bundle', body.slug)
+      : body;
+  if (!source) {
+    throw new Error(`Capability bundle not found: ${body?.slug || ''}`);
+  }
+  const bundle = normalizeBundleForIndex(source);
+  const index = await readBundleIndex();
+  const bundles = [
+    ...index.bundles.filter((item) => item.slug !== bundle.slug),
+    bundle,
+  ].sort((left, right) => left.slug.localeCompare(right.slug));
+  await writeBundleIndex({ version: 1, bundles });
+
+  const installedSkill = await installSkill({
+    slug: `bundle-${bundle.slug}`,
+    name: `${bundle.name}模板`,
+    version: bundle.version,
+    category: 'bundle',
+    summary: bundle.summary,
+    skillMarkdown: bundleSkillMarkdown(bundle),
+  });
+
+  return {
+    ok: true,
+    workspace,
+    installed: bundle,
+    bundles,
+    installedSkill: installedSkill.installed,
+    configPath: 'config/bundles.json',
+    restartRequired: false,
+  };
+}
+
+function parseDelimitedTable(text, delimiter) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (quoted) {
+      if (char === '"' && next === '"') {
+        cell += '"';
+        index += 1;
+      } else if (char === '"') {
+        quoted = false;
+      } else {
+        cell += char;
+      }
+      continue;
+    }
+    if (char === '"') {
+      quoted = true;
+    } else if (char === delimiter) {
+      row.push(cell);
+      cell = '';
+    } else if (char === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else if (char !== '\r') {
+      cell += char;
+    }
+  }
+  if (cell || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows.filter((item) => item.some((value) => String(value).trim()));
+}
+
+function inferColumnType(values) {
+  const nonEmpty = values.filter((value) => String(value ?? '').trim() !== '');
+  if (!nonEmpty.length) return 'empty';
+  const numeric = nonEmpty.filter((value) => Number.isFinite(Number(String(value).trim())));
+  if (numeric.length === nonEmpty.length) return 'number';
+  const dates = nonEmpty.filter((value) => !Number.isNaN(Date.parse(String(value).trim())));
+  if (dates.length === nonEmpty.length) return 'date';
+  if (new Set(nonEmpty.map((value) => String(value).trim().toLowerCase())).size <= Math.max(12, Math.ceil(nonEmpty.length * 0.2))) {
+    return 'category';
+  }
+  return 'text';
+}
+
+async function runTableProfiler(input = {}) {
+  const relativePath = input.path || input.filePath;
+  if (!relativePath || typeof relativePath !== 'string') {
+    throw new Error('table-profiler requires input.path pointing to a workspace CSV or TSV file');
+  }
+  const target = workspacePath(relativePath);
+  const content = await readFile(target, 'utf8');
+  const delimiter = relativePath.toLowerCase().endsWith('.tsv') ? '\t' : ',';
+  const rows = parseDelimitedTable(content, delimiter);
+  if (!rows.length) {
+    return { ok: true, rows: 0, columns: [], quality: { empty: true }, summary: '表格为空。' };
+  }
+  const headers = rows[0].map((header, index) => String(header || `column_${index + 1}`).trim() || `column_${index + 1}`);
+  const dataRows = rows.slice(1);
+  const columns = headers.map((name, index) => {
+    const values = dataRows.map((row) => row[index] ?? '');
+    const missing = values.filter((value) => String(value).trim() === '').length;
+    const unique = new Set(values.map((value) => String(value).trim())).size;
+    const type = inferColumnType(values);
+    return {
+      name,
+      type,
+      missing,
+      missingRate: dataRows.length ? Number((missing / dataRows.length).toFixed(4)) : 0,
+      unique,
+      sample: values.filter((value) => String(value).trim()).slice(0, 5),
+    };
+  });
+  const duplicateRows = dataRows.length - new Set(dataRows.map((row) => JSON.stringify(row))).size;
+  const quality = {
+    rowCount: dataRows.length,
+    columnCount: headers.length,
+    duplicateRows,
+    columnsWithMissing: columns.filter((column) => column.missing > 0).length,
+  };
+  return {
+    ok: true,
+    columns,
+    quality,
+    summary: `表格包含 ${quality.rowCount} 行、${quality.columnCount} 列；${quality.columnsWithMissing} 列存在缺失值；重复行 ${duplicateRows} 行。`,
+  };
+}
+
+async function invokeExtension(body) {
+  const kind = String(body.kind || '').trim();
+  const slug = safeSkillSlug(body.slug);
+  const action = String(body.action || body.entry || '').trim();
+  if (kind !== 'plugin' && kind !== 'tool') {
+    throw new Error(`Invalid extension kind: ${kind}`);
+  }
+  const index = await readExtensionIndex();
+  const extension = index.extensions.find((item) => item.kind === kind && item.slug === slug && item.enabled !== false);
+  if (!extension) {
+    throw new Error(`Extension is not registered: ${kind}:${slug}`);
+  }
+  if (extension.runtime?.implemented !== true) {
+    throw new Error(`Extension ${kind}:${slug} is registered but has no implemented executor yet`);
+  }
+
+  if (kind === 'tool' && slug === 'table-profiler') {
+    const result = await runTableProfiler(body.input || body.arguments || {});
+    return {
+      ok: true,
+      extension: { kind, slug, action: action || 'table.profile' },
+      result,
+    };
+  }
+
+  throw new Error(`No executor is available for ${kind}:${slug}`);
 }
 
 async function installSkill(body) {
@@ -336,6 +823,90 @@ async function installedSkillsContext() {
       `- Instruction file: /workspace/skills/${skill.slug}/SKILL.md`,
       '',
     ].join('\n')),
+  ].join('\n');
+}
+
+function compactJson(value, maxLength = 1200) {
+  if (!value) return '';
+  const text = JSON.stringify(value);
+  return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
+}
+
+async function registeredExtensionsContext() {
+  const index = await readExtensionIndex();
+  const enabled = index.extensions.filter((extension) => extension.enabled !== false);
+  if (!enabled.length) return '';
+
+  return [
+    '## Registered Tools and Plugins',
+    '',
+    'The following extensions are registered in this isolated workspace. Use them when the user request matches their description.',
+    'Invoke implemented extensions with POST http://127.0.0.1:8787/agent/extensions/invoke using JSON {"kind":"tool|plugin","slug":"...","action":"...","input":{...}}.',
+    'If runtime.implemented is false, explain that the extension is registered as a contract but cannot execute yet.',
+    '',
+    ...enabled.map((extension) => [
+      `### ${extension.name} (${extension.kind}:${extension.slug})`,
+      `- Version: ${extension.version}`,
+      `- Summary: ${extension.summary || 'No summary provided.'}`,
+      extension.entry ? `- Entry: ${extension.entry}` : '',
+      extension.runtime ? `- Runtime: ${extension.runtime.implemented ? 'implemented' : 'contract-only'}${extension.runtime.executor ? ` via ${extension.runtime.executor}` : ''}` : '- Runtime: contract-only',
+      extension.permissions?.length ? `- Permissions: ${extension.permissions.map((permission) => `${permission.scope}${permission.required === false ? ' optional' : ''}`).join(', ')}` : '',
+      extension.confirmation?.required ? `- Confirmation required: ${extension.confirmation.reason || extension.confirmation.riskLevel || 'yes'}` : '',
+      extension.inputSchema ? `- Input schema: ${compactJson(extension.inputSchema)}` : '',
+      extension.outputSchema ? `- Output schema: ${compactJson(extension.outputSchema)}` : '',
+      '',
+    ].filter(Boolean).join('\n')),
+  ].join('\n');
+}
+
+async function installedBundlesContext() {
+  const index = await readBundleIndex();
+  const enabled = index.bundles.filter((bundle) => bundle.enabled !== false);
+  if (!enabled.length) return '';
+
+  return [
+    '## Installed Capability Bundles',
+    '',
+    'The following capability bundles are installed as task templates. Use them when the user request matches their useWhen list. A bundle is not a sub-agent; it is a workflow template that tells you which skills, tools, and plugins to combine.',
+    '',
+    ...enabled.map((bundle) => {
+      const dependencies = bundle.dependencies || { skills: [], tools: [], plugins: [] };
+      return [
+        `### ${bundle.name} (bundle:${bundle.slug})`,
+        `- Summary: ${bundle.summary || 'No summary provided.'}`,
+        bundle.useWhen?.length ? `- Use when: ${bundle.useWhen.join(' | ')}` : '',
+        `- Skills: ${dependencies.skills?.join(', ') || 'none'}`,
+        `- Tools: ${dependencies.tools?.join(', ') || 'none'}`,
+        `- Plugins: ${dependencies.plugins?.join(', ') || 'none'}`,
+        bundle.workflow?.length ? `- Workflow: ${bundle.workflow.join(' -> ')}` : '',
+        `- Template skill: /workspace/skills/bundle-${bundle.slug}/SKILL.md`,
+        '',
+      ].filter(Boolean).join('\n');
+    }),
+  ].join('\n');
+}
+
+async function capabilityCenterContext() {
+  const items = await listCapabilityCenter();
+  if (!items.length) return '';
+  const preview = items.slice(0, 20).map((item) => [
+    `### ${item.name} (${item.kind}:${item.slug})`,
+    `- Summary: ${item.summary || 'No summary provided.'}`,
+    item.entry ? `- Entry: ${item.entry}` : '',
+    item.permissions?.length ? `- Permissions: ${item.permissions.map((permission) => permission.scope).join(', ')}` : '',
+    item.confirmation?.required ? `- Confirmation: required (${item.confirmation.riskLevel || 'medium'})` : '',
+    '',
+  ].filter(Boolean).join('\n'));
+
+  return [
+    '## Capability Center',
+    '',
+    `The container has a local capability catalog at ${capabilityRoot}. The system skill /workspace/skills/capability-center/SKILL.md defines how to search, recommend, install, register, confirm permissions, and report capability status.`,
+    'When the user asks about 能力中心, installing skills, adding tools, configuring plugins, or finding a capability, use the 能力中心 skill before acting.',
+    '',
+    'Catalog preview:',
+    '',
+    ...preview,
   ].join('\n');
 }
 
@@ -577,10 +1148,14 @@ async function buildBootstrapContext() {
     return '';
   }
 
+  await ensureSystemSkillsInstalled();
   const fileSections = availableFiles
     .map((file) => `## ${file.name}\n${file.content.trim()}`)
     .join('\n\n');
   const skillsContext = await installedSkillsContext();
+  const bundlesContext = await installedBundlesContext();
+  const extensionsContext = await registeredExtensionsContext();
+  const capabilitiesContext = await capabilityCenterContext();
 
   return [
     'You are running inside XuanZhi Assistant. The following files are the initialized, persistent profile for this isolated agent workspace.',
@@ -589,6 +1164,9 @@ async function buildBootstrapContext() {
     '',
     fileSections,
     skillsContext ? `\n${skillsContext}` : '',
+    bundlesContext ? `\n${bundlesContext}` : '',
+    extensionsContext ? `\n${extensionsContext}` : '',
+    capabilitiesContext ? `\n${capabilitiesContext}` : '',
     '',
     'Answer the next user message normally, using this initialized profile.',
   ].join('\n');
@@ -614,6 +1192,7 @@ async function initializeAgentRuntime(body) {
   const uniqueFiles = new Map(files.map((file) => [file.name, file]));
   const profileFiles = [...uniqueFiles.values()];
   const written = await writeWorkspaceFiles(profileFiles);
+  const installedSystemSkills = await ensureSystemSkillsInstalled();
   const hash = profileHash(profileFiles);
   const platformAgentId = typeof body.agentId === 'string' && body.agentId.trim()
     ? body.agentId.trim()
@@ -664,6 +1243,7 @@ async function initializeAgentRuntime(body) {
     sessionKey: platformSessionKey,
     runtimeSessionKey: sessionKey,
     initializedAt: initialized ? new Date().toISOString() : null,
+    installedSystemSkills,
     runtimeCheck,
   };
   await writeInitState(state);
@@ -1262,25 +1842,41 @@ function extractGatewayText(payload) {
 }
 
 function mergeGatewayText(current, next) {
-  if (!next) return current || '';
-  if (!current) return next;
-  if (next.startsWith(current)) return next;
-  if (current.endsWith(next) || current.includes(next)) return current;
+  const incoming = String(next || '');
+  if (!incoming) return current || '';
+  if (!current) return incoming;
+  if (incoming.startsWith(current)) return incoming;
+  if (current.endsWith(incoming) || current.includes(incoming)) return current;
 
-  const maxOverlap = Math.min(current.length, next.length);
+  const trimmedCurrent = current.trim();
+  const trimmedIncoming = incoming.trim();
+  if (trimmedCurrent && trimmedIncoming) {
+    if (trimmedIncoming.startsWith(trimmedCurrent)) return incoming;
+    if (trimmedCurrent.endsWith(trimmedIncoming) || trimmedCurrent.includes(trimmedIncoming)) return current;
+  }
+
+  const maxOverlap = Math.min(current.length, incoming.length);
   for (let size = maxOverlap; size > 0; size -= 1) {
-    if (current.slice(-size) === next.slice(0, size)) {
-      return `${current}${next.slice(size)}`;
+    if (current.slice(-size) === incoming.slice(0, size)) {
+      return `${current}${incoming.slice(size)}`;
     }
   }
 
   for (let size = maxOverlap; size >= 24; size -= 1) {
-    if (current.slice(-size).trim() === next.slice(0, size).trim()) {
-      return `${current}${next.slice(size)}`;
+    if (current.slice(-size).trim() === incoming.slice(0, size).trim()) {
+      return `${current}${incoming.slice(size)}`;
     }
   }
 
-  return `${current}${next}`;
+  const currentLines = current.split(/\r?\n/);
+  const incomingLines = incoming.split(/\r?\n/);
+  if (incomingLines.length >= 2 && currentLines.length >= 2) {
+    const tail = currentLines.slice(-incomingLines.length).join('\n').trim();
+    const head = incomingLines.join('\n').trim();
+    if (tail === head) return current;
+  }
+
+  return `${current}${incoming}`;
 }
 
 function humanizeGatewayError(message) {
@@ -1320,7 +1916,7 @@ function normalizeGatewayAgentEvent(payload) {
   const data = payload?.data || payload || {};
   if (stream === 'assistant') {
     const text = extractGatewayText(data);
-    return text ? { type: 'delta', content: text } : undefined;
+    return text ? { type: 'assistant.fallback', content: text } : undefined;
   }
 
   const toolStreams = new Set([
@@ -1396,6 +1992,8 @@ async function runGatewayChatStream(message, options, res) {
   const pending = new Map();
   let lastChallenge = null;
   let accumulatedText = '';
+  let fallbackAssistantText = '';
+  let seenChatText = false;
   let finalReceived = false;
   let closed = false;
   let activeSessionKey = requestedSessionKey;
@@ -1465,6 +2063,7 @@ async function runGatewayChatStream(message, options, res) {
         if (payload.state === 'delta') {
           const text = extractGatewayText(payload);
           if (text) {
+            seenChatText = true;
             accumulatedText = mergeGatewayText(accumulatedText, text);
             persistAssistant(accumulatedText, 'streaming');
             sendStreamEvent(res, { type: 'delta', content: accumulatedText });
@@ -1473,7 +2072,12 @@ async function runGatewayChatStream(message, options, res) {
         }
         if (payload.state === 'final') {
           const text = extractGatewayText(payload);
-          if (text) accumulatedText = text;
+          if (text) {
+            seenChatText = true;
+            accumulatedText = text;
+          } else if (!seenChatText && fallbackAssistantText.trim()) {
+            accumulatedText = fallbackAssistantText;
+          }
           finalReceived = true;
           persistAssistant(accumulatedText, 'completed');
           sendStreamEvent(res, {
@@ -1517,10 +2121,10 @@ async function runGatewayChatStream(message, options, res) {
       if (frame.event === 'agent') {
         const event = normalizeGatewayAgentEvent(payload);
         if (!event) return;
-        if (event.type === 'delta') {
-          accumulatedText = mergeGatewayText(accumulatedText, event.content);
-          persistAssistant(accumulatedText, 'streaming');
-          sendStreamEvent(res, { ...event, content: accumulatedText });
+        if (event.type === 'assistant.fallback') {
+          if (!seenChatText && event.content) {
+            fallbackAssistantText = mergeGatewayText(fallbackAssistantText, event.content);
+          }
           return;
         }
         sendStreamEvent(res, event);
@@ -1609,6 +2213,9 @@ async function runGatewayChatStream(message, options, res) {
   await new Promise((resolve) => {
     const timer = setTimeout(() => {
       if (!finalReceived) {
+        if (!seenChatText && !accumulatedText.trim() && fallbackAssistantText.trim()) {
+          accumulatedText = fallbackAssistantText;
+        }
         if (accumulatedText.trim()) {
           persistAssistant(accumulatedText.trim(), 'completed');
           sendStreamEvent(res, {
@@ -1802,11 +2409,108 @@ async function handle(req, res) {
     return;
   }
 
+  if (req.method === 'GET' && url.pathname === '/agent/bundles') {
+    const index = await readBundleIndex();
+    sendJson(res, 200, {
+      ok: true,
+      workspace,
+      bundles: index.bundles,
+    });
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/agent/capabilities') {
+    try {
+      const q = url.searchParams.get('q') || '';
+      const capabilities = await listCapabilityCenter(q);
+      sendJson(res, 200, {
+        ok: true,
+        workspace,
+        capabilityRoot,
+        capabilities,
+        bins: [...new Set(capabilities.map((item) => item.kind))],
+      });
+    } catch (error) {
+      sendJson(res, 500, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname.startsWith('/agent/capabilities/')) {
+    try {
+      const [, , , kind, encodedSlug] = url.pathname.split('/');
+      const item = await getCapabilityCenterItem(kind, decodeURIComponent(encodedSlug || ''));
+      if (!item) {
+        sendJson(res, 404, { ok: false, error: 'Capability not found' });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        workspace,
+        capability: stripCapabilityInstallPayload(item),
+      });
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/capabilities/install') {
+    try {
+      const body = await readJson(req);
+      const result = await installCapabilityCenterItem(body);
+      sendJson(res, 201, {
+        ...result,
+        workspace,
+      });
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/agent/extensions/register') {
     try {
       const body = await readJson(req);
       const result = await registerExtension(body);
       sendJson(res, 201, result);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/bundles/install') {
+    try {
+      const body = await readJson(req);
+      const result = await installBundle(body);
+      sendJson(res, 201, result);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/extensions/invoke') {
+    try {
+      const body = await readJson(req);
+      const result = await invokeExtension(body);
+      sendJson(res, 200, result);
     } catch (error) {
       sendJson(res, 400, {
         ok: false,

@@ -123,8 +123,44 @@ export type SidecarExtension = {
   description?: string;
   tags?: string[];
   entry?: string;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  permissions?: Array<{ scope: string; reason: string; required?: boolean }>;
+  confirmation?: {
+    required: boolean;
+    reason?: string;
+    riskLevel?: 'low' | 'medium' | 'high';
+    actions?: string[];
+  };
+  runtime?: {
+    executor?: string;
+    implemented?: boolean;
+    entrypoint?: string;
+  };
   enabled?: boolean;
   registeredAt?: string;
+  updatedAt?: string;
+};
+
+export type SidecarBundle = {
+  slug: string;
+  name: string;
+  version: string;
+  summary?: string;
+  description?: string;
+  tags?: string[];
+  category?: string;
+  useWhen?: string[];
+  dependencies?: {
+    skills?: string[];
+    tools?: string[];
+    plugins?: string[];
+  };
+  workflow?: string[];
+  outputs?: string[];
+  installMode?: 'template';
+  enabled?: boolean;
+  installedAt?: string;
   updatedAt?: string;
 };
 
@@ -247,6 +283,18 @@ export class SidecarClient implements AgentRuntimeClient {
 
   async listExtensions() {
     return this.request<{ ok: boolean; extensions: SidecarExtension[] }>('GET', '/agent/extensions');
+  }
+
+  async listBundles() {
+    return this.request<{ ok: boolean; bundles: SidecarBundle[] }>('GET', '/agent/bundles');
+  }
+
+  async installBundle(input: SidecarBundle) {
+    return this.request<{ ok: boolean; installed: SidecarBundle; bundles: SidecarBundle[]; installedSkill?: SidecarSkill }>(
+      'POST',
+      '/agent/bundles/install',
+      input,
+    );
   }
 
   async listSessions() {

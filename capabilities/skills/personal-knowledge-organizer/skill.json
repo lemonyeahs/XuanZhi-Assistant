@@ -1,0 +1,11 @@
+{
+  "slug": "personal-knowledge-organizer",
+  "name": "个人知识整理",
+  "version": "1.0.0",
+  "category": "productivity",
+  "summary": "把零散笔记、聊天记录、网页摘录和任务材料整理成主题、索引和后续行动。",
+  "description": "适合整理个人知识库、项目笔记、学习材料和长期任务上下文，强调可检索、可复用和可行动。",
+  "tags": ["知识库", "笔记", "整理", "行动项"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

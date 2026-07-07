@@ -1,0 +1,33 @@
+{
+  "slug": "research-analysis-suite",
+  "name": "研究分析能力包",
+  "version": "1.0.0",
+  "category": "research",
+  "summary": "面向论文阅读、资料归纳、PDF 摘要和表格分析的任务模板。",
+  "description": "适合文献调研、组会准备、项目立项、实验结果复核和研究报告撰写。",
+  "tags": ["科研", "论文", "PDF", "表格", "报告"],
+  "useWhen": [
+    "用户需要阅读论文、PDF、技术报告或研究材料。",
+    "用户需要把多份资料整理成可复核的研究结论。",
+    "用户提供实验表格、CSV 或结构化数据并要求分析。",
+    "用户要求输出组会汇报、研究报告或调研结论。"
+  ],
+  "dependencies": {
+    "skills": ["complex-task-orchestrator", "paper-reading-assistant", "pdf-document-digest", "data-table-analyst"],
+    "tools": ["table-profiler"],
+    "plugins": ["workspace-artifacts", "report-exporter"]
+  },
+  "workflow": [
+    "先确认研究问题、材料范围、输出形式和可信度要求。",
+    "读取并摘要 PDF 或论文材料，标记事实、推断和不确定点。",
+    "如存在 CSV/TSV 表格，优先调用 table-profiler 做字段画像和质量检查。",
+    "把结论组织为背景、证据、分析、风险和后续待确认事项。",
+    "需要交付文件时使用工作区产物或报告导出插件。"
+  ],
+  "outputs": [
+    "结构化研究摘要。",
+    "证据来源与待确认问题清单。",
+    "表格质量摘要。",
+    "可继续导出的报告草稿。"
+  ]
+}

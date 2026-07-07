@@ -1,0 +1,42 @@
+{
+  "slug": "web-research-connector",
+  "name": "网页调研连接器",
+  "version": "0.1.0",
+  "summary": "预留网页搜索、网页读取和来源摘录的工具入口。",
+  "description": "用于后续接入受控网页检索、来源读取和引用整理。执行外部网络访问前应遵守用户确认、来源标注和版权边界。",
+  "tags": ["网页", "搜索", "引用", "调研"],
+  "entry": "web.search,web.fetch,web.extract",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "query": { "type": "string" },
+      "url": { "type": "string" },
+      "mode": { "type": "string", "enum": ["search", "fetch", "extract"] }
+    },
+    "required": ["mode"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "results": { "type": "array" },
+      "citations": { "type": "array" }
+    },
+    "required": ["ok"]
+  },
+  "permissions": [
+    { "scope": "network.external", "reason": "Fetch public web pages and search results requested by the user.", "required": true },
+    { "scope": "sources.quote", "reason": "Store short cited excerpts with source URLs.", "required": false }
+  ],
+  "confirmation": {
+    "required": false,
+    "riskLevel": "medium",
+    "reason": "External browsing must preserve source attribution and copyright boundaries.",
+    "actions": ["web.search", "web.fetch"]
+  },
+  "runtime": {
+    "executor": "planned",
+    "implemented": false,
+    "entrypoint": "web.search,web.fetch,web.extract"
+  }
+}

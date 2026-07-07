@@ -1,0 +1,42 @@
+{
+  "slug": "knowledge-vault-sync",
+  "name": "知识库同步插件",
+  "version": "0.1.0",
+  "summary": "预留把结构化笔记、任务结论和引用来源同步到知识库的插件入口。",
+  "description": "用于测试插件注册和来源展示。后续可接入本地 vault、对象存储或团队知识库，并支持权限隔离。",
+  "tags": ["知识库", "同步", "笔记", "归档"],
+  "entry": "plugins/knowledge-vault-sync",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "items": { "type": "array" },
+      "destination": { "type": "string" },
+      "mode": { "type": "string", "enum": ["draft", "sync"] }
+    },
+    "required": ["items", "mode"]
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "ok": { "type": "boolean" },
+      "synced": { "type": "integer" },
+      "draftPath": { "type": "string" }
+    },
+    "required": ["ok"]
+  },
+  "permissions": [
+    { "scope": "workspace.read", "reason": "Read notes, summaries, and source references selected by the user.", "required": true },
+    { "scope": "knowledge.write", "reason": "Write confirmed knowledge records to a configured vault.", "required": true }
+  ],
+  "confirmation": {
+    "required": true,
+    "riskLevel": "high",
+    "reason": "Knowledge sync can publish or persist conclusions outside the current conversation.",
+    "actions": ["vault.sync"]
+  },
+  "runtime": {
+    "executor": "planned",
+    "implemented": false,
+    "entrypoint": "plugins/knowledge-vault-sync"
+  }
+}

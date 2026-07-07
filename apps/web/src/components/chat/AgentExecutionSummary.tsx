@@ -34,7 +34,7 @@ function stepTypeLabel(type?: string) {
   if (type === 'install') return '安装';
   if (type === 'test') return '测试';
   if (type === 'think') return '分析';
-  return '系统';
+  return '工具';
 }
 
 function stepStatusLabel(status: AgentStepStatus) {
@@ -62,8 +62,40 @@ function summaryText(steps: AgentStep[]) {
   return `已完成 ${completedCount} 个步骤`;
 }
 
-function previewText(value: string) {
-  return value.replace(/\s+/g, ' ').trim().slice(0, 520);
+function formatStructuredValue(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') return value.trim() || undefined;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return undefined;
+  }
+}
+
+function compactPreview(value?: string) {
+  if (!value) return undefined;
+  const compact = value.replace(/\s+/g, ' ').trim();
+  return compact.length > 128 ? `${compact.slice(0, 128)}...` : compact;
+}
+
+function stepIconName(type?: string) {
+  if (type === 'read') return 'file-search';
+  if (type === 'write' || type === 'edit') return 'file-text';
+  if (type === 'search') return 'search';
+  if (type === 'think') return 'bulb';
+  if (type === 'install' || type === 'test') return 'experiment';
+  return 'tool';
+}
+
+function StepDetailBlock({ label, value }: { label: string; value?: string }) {
+  if (!value) return null;
+  return (
+    <details className="agent-step-detail">
+      <summary>{label}</summary>
+      <pre>{value}</pre>
+    </details>
+  );
 }
 
 export function AgentExecutionSummary({ steps, mode = 'standard' }: AgentExecutionSummaryProps) {
@@ -101,31 +133,39 @@ export function AgentExecutionSummary({ steps, mode = 'standard' }: AgentExecuti
 
       {open ? (
         <div className="agent-execution-content">
-          {steps.map((step) => (
-            <div className="agent-step-row" key={step.id}>
-              <StatusIcon status={step.status} />
-              <div className="agent-step-main">
-                <span className="agent-step-meta">
-                  <span className={`agent-step-kind is-${step.type ?? 'system'}`}>{stepTypeLabel(step.type)}</span>
-                  <span className={`agent-step-state is-${step.status}`}>{stepStatusLabel(step.status)}</span>
-                </span>
-                <span className="agent-step-text">{formatAgentStep(step)}</span>
-              </div>
-              {step.durationMs ? <span className="agent-step-duration">{step.durationMs}ms</span> : null}
-              {step.result ? (
-                <details className="agent-step-result">
-                  <summary>查看结果</summary>
-                  <pre>{previewText(step.result)}</pre>
-                </details>
-              ) : null}
-              {mode === 'debug' ? (
-                <details className="agent-step-debug">
-                  <summary>调试信息</summary>
-                  <pre>{JSON.stringify(step, null, 2)}</pre>
-                </details>
-              ) : null}
-            </div>
-          ))}
+          {steps.map((step, index) => {
+            const argumentText = formatStructuredValue(step.arguments);
+            const resultText = step.result || step.stdout;
+            const errorText = step.isError ? step.result : step.stderr;
+            const detailPreview = compactPreview(step.command || step.detail || step.rawName);
+            return (
+              <article className="agent-step-row" key={step.id}>
+                <div className={`agent-step-rail is-${step.status}`}>
+                  <Icon name={stepIconName(step.type)} />
+                  <span>{index + 1}</span>
+                </div>
+                <div className="agent-step-main">
+                  <div className="agent-step-heading">
+                    <span className="agent-step-meta">
+                      <span className={`agent-step-kind is-${step.type ?? 'system'}`}>{stepTypeLabel(step.type)}</span>
+                      <span className={`agent-step-state is-${step.status}`}>{stepStatusLabel(step.status)}</span>
+                    </span>
+                    {step.durationMs ? <span className="agent-step-duration">{step.durationMs}ms</span> : null}
+                  </div>
+                  <div className="agent-step-title-line">
+                    <StatusIcon status={step.status} />
+                    <span className="agent-step-text">{formatAgentStep(step)}</span>
+                  </div>
+                  {detailPreview ? <p className="agent-step-preview">{detailPreview}</p> : null}
+                  <div className="agent-step-detail-grid">
+                    <StepDetailBlock label="输入" value={argumentText} />
+                    <StepDetailBlock label={step.isError ? '错误' : '查看结果'} value={step.isError ? errorText : resultText} />
+                    {mode === 'debug' ? <StepDetailBlock label="调试" value={JSON.stringify(step, null, 2)} /> : null}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
         </div>
       ) : null}
 

@@ -1,0 +1,11 @@
+{
+  "slug": "security-threat-modeler",
+  "name": "安全威胁建模",
+  "version": "1.0.0",
+  "category": "development",
+  "summary": "基于系统设计、接口、数据流和权限模型识别威胁、攻击面和缓解措施。",
+  "description": "适合新功能上线前、架构评审、安全评审和权限改造时使用，输出 STRIDE 风格的风险清单和验证建议。",
+  "tags": ["安全", "威胁建模", "权限", "架构评审"],
+  "riskLevel": "medium",
+  "allowedRoles": ["user", "admin"]
+}
