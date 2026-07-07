@@ -1,0 +1,11 @@
+{
+  "slug": "complex-task-orchestrator",
+  "name": "复杂任务编排说明",
+  "version": "1.0.0",
+  "category": "bundle",
+  "summary": "告诉 Agent 如何组合多个技能、插件和工具完成复杂任务。",
+  "description": "用于能力组安装后的总控说明，让 Agent 在后续遇到复杂任务时先拆解目标，再选择已安装技能和可用工具协同完成。",
+  "tags": ["能力组", "任务编排", "多技能协同", "工作流"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

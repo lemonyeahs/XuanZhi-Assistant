@@ -1,0 +1,11 @@
+{
+  "slug": "pdf-document-digest",
+  "name": "PDF 文档解析",
+  "version": "1.0.0",
+  "category": "document",
+  "summary": "把长 PDF、说明书、合同或扫描文档整理为目录、摘要、关键条款和待确认问题。",
+  "description": "适合用户上传 PDF 后，希望快速理解文档结构、抽取关键信息、定位风险条款或形成可复核摘要的场景。",
+  "tags": ["PDF", "文档", "摘要", "条款"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

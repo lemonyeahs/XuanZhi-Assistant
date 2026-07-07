@@ -2,9 +2,19 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 
-import { presetSkills, type PresetSkill } from './presetSkills.js';
+export type SkillCategory = 'bundle' | 'crypto' | 'research' | 'email' | 'productivity' | 'document' | 'data' | 'development';
 
-export type SkillCatalogItem = PresetSkill & {
+export type SkillCatalogItem = {
+  slug: string;
+  name: string;
+  version: string;
+  category: SkillCategory;
+  summary: string;
+  description: string;
+  tags: string[];
+  riskLevel: 'low' | 'medium' | 'high';
+  allowedRoles: Array<'user' | 'admin'>;
+  skillMarkdown: string;
   source: 'builtin' | 'filesystem';
   sourcePath?: string;
 };
@@ -105,7 +115,15 @@ function listMetaValue(meta: Record<string, string | string[]>, key: string) {
   return Array.isArray(value) ? value : typeof value === 'string' ? value.split(',').map((item) => item.trim()) : undefined;
 }
 
-function resolveSkillDirectories() {
+function resolveBuiltinSkillDirectories() {
+  return uniq([
+    join(process.cwd(), 'capabilities', 'skills'),
+    join(process.cwd(), '..', '..', 'capabilities', 'skills'),
+    '/app/capabilities/skills',
+  ]).map((dir) => resolve(dir));
+}
+
+function resolveExternalSkillDirectories() {
   const envDirs = process.env.XUANZHI_SKILL_DIRS
     ?.split(',')
     .map((dir) => dir.trim())
@@ -113,14 +131,11 @@ function resolveSkillDirectories() {
 
   return uniq([
     ...envDirs,
-    join(process.cwd(), 'capabilities', 'skills'),
-    join(process.cwd(), '..', '..', 'capabilities', 'skills'),
-    '/app/capabilities/skills',
     '/data/skills',
   ]).map((dir) => resolve(dir));
 }
 
-function scanDirectory(root: string): SkillCatalogItem[] {
+function scanDirectory(root: string, source: SkillCatalogItem['source']): SkillCatalogItem[] {
   if (!existsSync(root)) return [];
 
   return readdirSync(root, { withFileTypes: true })
@@ -152,16 +167,16 @@ function scanDirectory(root: string): SkillCatalogItem[] {
         slug,
         name: json.name ?? textMetaValue(frontMatter, 'name') ?? firstHeading(skillMarkdown) ?? entry.name,
         version: json.version ?? textMetaValue(frontMatter, 'version') ?? '1.0.0',
-        category: validCategory.has(category) ? category as PresetSkill['category'] : 'productivity',
+        category: validCategory.has(category) ? category as SkillCategory : 'productivity',
         summary: json.summary ?? textMetaValue(frontMatter, 'summary') ?? description,
         description,
         tags,
-        riskLevel: ['low', 'medium', 'high'].includes(riskLevel) ? riskLevel as PresetSkill['riskLevel'] : 'low',
+        riskLevel: ['low', 'medium', 'high'].includes(riskLevel) ? riskLevel as SkillCatalogItem['riskLevel'] : 'low',
         allowedRoles: allowedRoles?.filter((role) => role === 'user' || role === 'admin').length
           ? allowedRoles.filter((role) => role === 'user' || role === 'admin')
           : ['user', 'admin'],
         skillMarkdown,
-        source: 'filesystem' as const,
+        source,
         sourcePath: markdownPath,
       }];
     });
@@ -169,11 +184,13 @@ function scanDirectory(root: string): SkillCatalogItem[] {
 
 export function listSkillCatalog(query?: string) {
   const bySlug = new Map<string, SkillCatalogItem>();
-  for (const skill of presetSkills) {
-    bySlug.set(skill.slug, { ...skill, source: 'builtin' });
+  for (const dir of resolveBuiltinSkillDirectories()) {
+    for (const skill of scanDirectory(dir, 'builtin')) {
+      bySlug.set(skill.slug, skill);
+    }
   }
-  for (const dir of resolveSkillDirectories()) {
-    for (const skill of scanDirectory(dir)) {
+  for (const dir of resolveExternalSkillDirectories()) {
+    for (const skill of scanDirectory(dir, 'filesystem')) {
       bySlug.set(skill.slug, skill);
     }
   }

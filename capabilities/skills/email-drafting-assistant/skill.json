@@ -1,0 +1,11 @@
+{
+  "slug": "email-drafting-assistant",
+  "name": "邮件处理助手",
+  "version": "1.1.0",
+  "category": "email",
+  "summary": "整理邮件线程、提取待办、生成回复草稿，发送前必须由用户确认。",
+  "description": "适用于处理用户授权提供的邮件正文、邮件线程和后续邮箱连接器返回的摘要，帮助用户快速判断来意、风险、待办和回复方式。",
+  "tags": ["邮箱", "回复草稿", "待办", "沟通"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

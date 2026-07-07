@@ -1,0 +1,11 @@
+{
+  "slug": "data-table-analyst",
+  "name": "数据表分析",
+  "version": "1.0.0",
+  "category": "data",
+  "summary": "分析 CSV、Excel 或实验数据表，给出字段解释、质量问题、统计摘要和图表建议。",
+  "description": "用于帮助用户理解结构化数据，发现缺失值、异常值、分布特征和可以进一步验证的业务或实验假设。",
+  "tags": ["Excel", "CSV", "统计", "图表"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

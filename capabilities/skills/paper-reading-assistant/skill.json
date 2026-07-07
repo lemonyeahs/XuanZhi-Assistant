@@ -1,0 +1,11 @@
+{
+  "slug": "paper-reading-assistant",
+  "name": "论文阅读助手",
+  "version": "1.0.0",
+  "category": "research",
+  "summary": "把论文、技术报告或标准文档拆成问题、方法、实验和可复现结论。",
+  "description": "面向科研和工程阅读，帮助用户快速建立结构化笔记，并提取可用于后续实验、实现或汇报的要点。",
+  "tags": ["论文", "科研", "技术报告", "阅读笔记"],
+  "riskLevel": "low",
+  "allowedRoles": ["user", "admin"]
+}

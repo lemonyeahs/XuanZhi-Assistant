@@ -1,0 +1,11 @@
+{
+  "slug": "code-review-companion",
+  "name": "代码审查助手",
+  "version": "1.0.0",
+  "category": "development",
+  "summary": "审查代码改动中的 bug、回归风险、安全问题和缺失测试。",
+  "description": "适用于用户提交 diff、代码片段或模块说明时，帮助优先发现真实风险，而不是泛泛评价代码风格。",
+  "tags": ["代码审查", "测试", "安全", "回归风险"],
+  "riskLevel": "medium",
+  "allowedRoles": ["user", "admin"]
+}

@@ -1,0 +1,11 @@
+{
+  "slug": "crypto-material-triage",
+  "name": "密码材料初筛",
+  "version": "1.0.0",
+  "category": "crypto",
+  "summary": "识别密文、编码、哈希、密钥材料和 CTF crypto 题目的初步分析路径。",
+  "description": "适合用户提交未知字符串、密文、编码片段、哈希样本或密码学题目时使用，输出可复查的判断依据和下一步分析建议。",
+  "tags": ["密码学", "CTF", "编码识别", "哈希分析"],
+  "riskLevel": "medium",
+  "allowedRoles": ["user", "admin"]
+}
