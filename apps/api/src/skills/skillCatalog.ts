@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 
 import { presetSkills, type PresetSkill } from './presetSkills.js';
@@ -36,6 +37,13 @@ function normalizeSlug(value: string) {
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '');
+}
+
+function stableFolderSlug(folderName: string) {
+  const normalized = normalizeSlug(folderName);
+  if (normalized) return normalized;
+  const hash = createHash('sha1').update(folderName).digest('hex').slice(0, 10);
+  return `skill-${hash}`;
 }
 
 function parseFrontMatter(markdown: string) {
@@ -125,7 +133,8 @@ function scanDirectory(root: string): SkillCatalogItem[] {
       const skillMarkdown = readFileSync(markdownPath, 'utf8');
       const json = readJson(join(skillDir, 'skill.json'));
       const frontMatter = parseFrontMatter(skillMarkdown);
-      const slug = normalizeSlug(json.slug ?? textMetaValue(frontMatter, 'slug') ?? entry.name);
+      const explicitSlug = json.slug ?? textMetaValue(frontMatter, 'slug');
+      const slug = explicitSlug ? normalizeSlug(explicitSlug) : stableFolderSlug(entry.name);
       if (!slug) return [];
 
       const category = json.category ?? textMetaValue(frontMatter, 'category') ?? 'productivity';
@@ -141,7 +150,7 @@ function scanDirectory(root: string): SkillCatalogItem[] {
 
       return [{
         slug,
-        name: json.name ?? textMetaValue(frontMatter, 'name') ?? firstHeading(skillMarkdown) ?? slug,
+        name: json.name ?? textMetaValue(frontMatter, 'name') ?? firstHeading(skillMarkdown) ?? entry.name,
         version: json.version ?? textMetaValue(frontMatter, 'version') ?? '1.0.0',
         category: validCategory.has(category) ? category as PresetSkill['category'] : 'productivity',
         summary: json.summary ?? textMetaValue(frontMatter, 'summary') ?? description,

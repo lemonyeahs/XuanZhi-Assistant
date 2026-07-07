@@ -256,7 +256,7 @@
   flex: 1;
   flex-direction: column;
   gap: 12px;
-  padding: 2px 0;
+  padding: 16px 12px;
 }
 
 .skill-sidebar-list {

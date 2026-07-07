@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -16,7 +17,9 @@ export type CapabilityExtensionItem = {
 };
 
 type ExtensionJson = Partial<Omit<CapabilityExtensionItem, 'kind' | 'sourcePath'>> & {
+  displayName?: string;
   id?: string;
+  title?: string;
   type?: CapabilityExtensionKind;
   kind?: CapabilityExtensionKind;
   description?: string;
@@ -33,6 +36,13 @@ function normalizeSlug(value: string) {
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '');
+}
+
+function stableFolderSlug(kind: CapabilityExtensionKind, folderName: string) {
+  const normalized = normalizeSlug(folderName);
+  if (normalized) return normalized;
+  const hash = createHash('sha1').update(`${kind}:${folderName}`).digest('hex').slice(0, 10);
+  return `${kind}-${hash}`;
 }
 
 function firstHeading(markdown: string) {
@@ -97,7 +107,8 @@ function scanDirectory(root: string, kind: CapabilityExtensionKind): CapabilityE
 
       if (!Object.keys(json).length && !readme) return [];
 
-      const slug = normalizeSlug(json.slug ?? json.id ?? entry.name);
+      const explicitSlug = json.slug ?? json.id;
+      const slug = explicitSlug ? normalizeSlug(explicitSlug) : stableFolderSlug(kind, entry.name);
       if (!slug) return [];
 
       const description = json.description
@@ -108,7 +119,7 @@ function scanDirectory(root: string, kind: CapabilityExtensionKind): CapabilityE
       return [{
         slug,
         kind: json.kind ?? json.type ?? kind,
-        name: json.name ?? firstHeading(readme) ?? slug,
+        name: json.displayName ?? json.title ?? json.name ?? firstHeading(readme) ?? entry.name,
         version: json.version ?? '1.0.0',
         summary: json.summary ?? description,
         description,

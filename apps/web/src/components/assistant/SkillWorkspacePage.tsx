@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 
 import {
   getSkillCatalogItem,
@@ -23,14 +23,17 @@ type CapabilityTab = 'store' | 'packs' | 'mine' | 'sources';
 type StoreKind = 'skills' | 'tools' | 'plugins';
 type SkillAction = 'bundle' | 'install' | 'toggle' | 'uninstall';
 type ExtensionAction = 'register';
+type BundleIconName = ComponentProps<typeof Icon>['name'];
 
 type CapabilityBundle = {
   id: string;
   name: string;
   summary: string;
   description: string;
+  icon?: BundleIconName;
   skillSlugs: string[];
   tools: string[];
+  plugins: string[];
   instruction: string;
 };
 
@@ -122,8 +125,10 @@ const capabilityBundles: CapabilityBundle[] = [
     name: '科研报告工作流',
     summary: '阅读论文、解析 PDF、分析表格，并产出可复核报告。',
     description: '适合论文调研、项目立项、技术路线比较和组会汇报准备。',
+    icon: 'experiment',
     skillSlugs: ['complex-task-orchestrator', 'paper-reading-assistant', 'pdf-document-digest', 'data-table-analyst'],
     tools: ['file.read', 'pdf.extract', 'table.profile', 'workspace.write'],
+    plugins: ['workspace-artifacts'],
     instruction: [
       '使用顺序：先用 PDF 文档解析建立材料目录，再用论文阅读助手提炼研究问题和方法，最后用数据表分析检查实验或业务表格。',
       '输出要求：把结论分成事实、推断、风险和待确认问题；引用文件名或章节来源；不要把不确定内容写成确定结论。',
@@ -134,8 +139,10 @@ const capabilityBundles: CapabilityBundle[] = [
     name: '开发交付工作流',
     summary: '审查代码、分析资料、整理结论，帮助复杂开发任务闭环。',
     description: '适合功能实现、Bug 排查、代码评审、技术方案沉淀。',
+    icon: 'tool',
     skillSlugs: ['complex-task-orchestrator', 'code-review-companion', 'pdf-document-digest', 'data-table-analyst'],
     tools: ['workspace.read', 'file.read', 'table.profile', 'agent.context'],
+    plugins: ['workspace-artifacts'],
     instruction: [
       '使用顺序：先读取需求和现有文档，再做代码审查，最后把缺陷、改动建议和测试计划整理为可执行清单。',
       '输出要求：优先报告真实风险；每个结论都说明依据；涉及修改时给出验证方式。',
@@ -146,8 +153,10 @@ const capabilityBundles: CapabilityBundle[] = [
     name: '安全沟通工作流',
     summary: '处理邮件、识别敏感材料、审查风险回复。',
     description: '适合安全场景下的邮件处理、材料初筛、外部沟通草稿。',
+    icon: 'lock',
     skillSlugs: ['complex-task-orchestrator', 'email-drafting-assistant', 'crypto-material-triage', 'code-review-companion'],
     tools: ['mail.read', 'mail.search', 'mail.send', 'workspace.read'],
+    plugins: ['mail-connector'],
     instruction: [
       '使用顺序：先判断材料是否敏感，再整理邮件来意和待办，最后生成需要用户确认的回复草稿。',
       '输出要求：发送前必须让用户确认收件人、主题、正文和附件；不要泄露密钥、令牌或未授权材料。',
@@ -161,6 +170,10 @@ function readableCategory(category: string) {
 
 function skillIconName(skill: Pick<SkillCatalogItem, 'category'>) {
   return categoryIcons[skill.category] ?? 'tool';
+}
+
+function bundleIconName(bundle: CapabilityBundle): BundleIconName {
+  return bundle.icon ?? 'grid';
 }
 
 function renderSkillText(content: string) {
@@ -407,19 +420,21 @@ function CapabilityBundleCard({
   const [expanded, setExpanded] = useState(false);
   const complete = installedCount === total;
   const missing = total - installedCount;
+  const drawerId = `capability-bundle-drawer-${bundle.id}`;
   return (
     <article className={expanded ? 'capability-bundle-card is-expanded' : 'capability-bundle-card'}>
-      <button className="capability-bundle-main" type="button" onClick={() => setExpanded((open) => !open)}>
-        <span className="capability-bundle-icon"><Icon name={expanded ? 'chevron-down' : 'grid'} /></span>
+      <div className="capability-bundle-main">
+        <span className="capability-bundle-icon"><Icon name={bundleIconName(bundle)} /></span>
         <div>
           <h3>{bundle.name}</h3>
-          <p>{compactDescription(bundle.summary, 34)}</p>
+          <p>{bundle.summary}</p>
         </div>
-      </button>
+      </div>
       <div className="capability-bundle-strip">
         <CapabilityStatePill tone={complete ? 'green' : 'warn'}>{complete ? '已完成' : `缺 ${missing} 项`}</CapabilityStatePill>
         <SourceStatusPill>{total} 技能</SourceStatusPill>
         <SourceStatusPill>{bundle.tools.length} 工具</SourceStatusPill>
+        <SourceStatusPill>{bundle.plugins.length} 插件</SourceStatusPill>
       </div>
       <div className="capability-bundle-deps">
         {bundle.skillSlugs.slice(0, 5).map((slug) => {
@@ -432,25 +447,73 @@ function CapabilityBundleCard({
           );
         })}
       </div>
-      <Button type="primary" loading={busy} disabled={complete && !busy} onClick={onInstall}>
-        {complete ? '已完成' : busy ? '配置中...' : '一键配置'}
-      </Button>
-      {expanded ? (
+      <div className="capability-bundle-actions">
+        <button
+          aria-controls={drawerId}
+          aria-expanded={expanded}
+          className="capability-bundle-detail-trigger"
+          type="button"
+          onClick={() => setExpanded((open) => !open)}
+        >
+          <Icon name="chevron-down" />
+          {expanded ? '收起详情' : '展开详情'}
+        </button>
+        <Button type="primary" loading={busy} disabled={complete && !busy} onClick={onInstall}>
+          {complete ? '已完成' : busy ? '配置中...' : '一键配置'}
+        </Button>
+      </div>
+      <div className="capability-bundle-drawer" id={drawerId} aria-hidden={!expanded}>
         <div className="capability-bundle-detail">
-          <p>{bundle.description}</p>
-          <div>
-            {bundle.skillSlugs.map((slug) => {
-              const skill = catalogBySlug.get(slug);
-              return (
-                <span key={slug} className={skill ? 'is-known' : ''}>
-                  <Icon name={skill ? skillIconName(skill) : 'book'} />
-                  {skill?.name ?? slug}
-                </span>
-              );
-            })}
+          <section className="capability-bundle-detail-copy">
+            <strong>工作流说明</strong>
+            <p>{bundle.description}</p>
+            <p>{bundle.instruction}</p>
+          </section>
+          <div className="capability-bundle-resource-panel">
+            <section className="capability-bundle-detail-group">
+              <strong>技能</strong>
+              <div>
+              {bundle.skillSlugs.map((slug) => {
+                const skill = catalogBySlug.get(slug);
+                return (
+                  <span key={slug} className={skill ? 'is-known' : ''}>
+                    <Icon name={skill ? skillIconName(skill) : 'book'} />
+                    {skill?.name ?? slug}
+                  </span>
+                );
+              })}
+              </div>
+            </section>
+            <section className="capability-bundle-detail-group">
+              <strong>工具</strong>
+              <div>
+                {bundle.tools.map((tool) => (
+                  <span key={tool}>
+                    <Icon name="tool" />
+                    {tool}
+                  </span>
+                ))}
+              </div>
+            </section>
+            <section className="capability-bundle-detail-group">
+              <strong>插件</strong>
+              <div>
+                {bundle.plugins.length ? bundle.plugins.map((plugin) => (
+                  <span key={plugin}>
+                    <Icon name="grid" />
+                    {plugin}
+                  </span>
+                )) : (
+                  <span>
+                    <Icon name="grid" />
+                    暂无插件依赖
+                  </span>
+                )}
+              </div>
+            </section>
           </div>
         </div>
-      ) : null}
+      </div>
     </article>
   );
 }
@@ -646,6 +709,18 @@ function StorePanel({
   );
 }
 
+function MineEmptyState({ kind }: { kind: 'plugin' | 'tool' }) {
+  return (
+    <div className="capability-mine-empty">
+      <span><Icon name={kind === 'plugin' ? 'grid' : 'tool'} /></span>
+      <div>
+        <strong>{kind === 'plugin' ? '还没有注册插件' : '还没有注册工具'}</strong>
+        <p>{kind === 'plugin' ? '在“来源”中添加 plugin.json，或到商店页注册插件。' : '在“来源”中添加 tool.json，或到商店页注册工具。'}</p>
+      </div>
+    </div>
+  );
+}
+
 function SourcesPanel({
   extensions,
   extensionStatusMessage,
@@ -655,31 +730,74 @@ function SourcesPanel({
   extensionStatusMessage?: string;
   extensionUnsupported: boolean;
 }) {
+  const plugins = extensions.filter((extension) => extension.kind === 'plugin');
+  const tools = extensions.filter((extension) => extension.kind === 'tool');
+  const sourceCards = [
+    {
+      icon: 'book' as const,
+      title: '技能',
+      count: '自动扫描',
+      path: 'capabilities/skills/<slug>/SKILL.md',
+      detail: '可选 skill.json；也可以通过 XUANZHI_SKILL_DIRS 增加扫描目录。',
+    },
+    {
+      icon: 'tool' as const,
+      title: '工具',
+      count: `${tools.length} 项`,
+      path: 'capabilities/tools/<slug>/tool.json',
+      detail: '也支持 capability.json 或 README.md 兜底；可通过 XUANZHI_TOOL_DIRS 增加目录。',
+    },
+    {
+      icon: 'grid' as const,
+      title: '插件',
+      count: `${plugins.length} 项`,
+      path: 'capabilities/plugins/<slug>/plugin.json',
+      detail: '也支持 capability.json 或 README.md 兜底；可通过 XUANZHI_PLUGIN_DIRS 增加目录。',
+    },
+  ];
+
   return (
     <div className="extension-registry-panel capability-source-panel">
       <div className="extension-howto-band">
         <div>
-          <h3>来源</h3>
-          <p><code>capabilities/plugins</code> 放插件，<code>capabilities/tools</code> 放工具。没有清单时会读取 README 标题和首段。</p>
+          <h3>来源目录</h3>
+          <p>后端会扫描仓库内置目录、容器目录和环境变量指定目录。新增文件后刷新能力中心即可读取。</p>
         </div>
         <span>{extensionUnsupported ? (extensionStatusMessage || '当前 Agent 容器需重建后才能注册扩展') : <>注册写入 <code>/workspace/config/extensions.json</code></>}</span>
       </div>
       <div className="capability-source-list">
-        <article>
-        <span><Icon name="grid" /> 插件目录</span>
-        <code>capabilities/plugins/&lt;slug&gt;/plugin.json</code>
-        <SourceStatusPill tone="blue">{extensions.filter((extension) => extension.kind === 'plugin').length} 项</SourceStatusPill>
-      </article>
-      <article>
-        <span><Icon name="tool" /> 工具目录</span>
-        <code>capabilities/tools/&lt;slug&gt;/tool.json</code>
-        <SourceStatusPill tone="blue">{extensions.filter((extension) => extension.kind === 'tool').length} 项</SourceStatusPill>
-      </article>
-      <article>
-        <span><Icon name="book" /> 技能目录</span>
-        <code>capabilities/skills 或服务端内置技能目录</code>
-        <SourceStatusPill tone="blue">自动扫描</SourceStatusPill>
-      </article>
+        {sourceCards.map((source) => (
+          <article key={source.title}>
+            <span><Icon name={source.icon} /> {source.title}</span>
+            <div>
+              <code>{source.path}</code>
+              <p>{source.detail}</p>
+            </div>
+            <SourceStatusPill tone="blue">{source.count}</SourceStatusPill>
+          </article>
+        ))}
+      </div>
+      <div className="capability-source-guide">
+        <section>
+          <h3>添加资源</h3>
+          <ol>
+            <li>在对应目录下创建一个以 slug 命名的文件夹。</li>
+            <li>技能放 `SKILL.md`，工具放 `tool.json`，插件放 `plugin.json`。</li>
+            <li>回到能力中心点击右上角刷新；工具和插件随后可在商店页注册到当前 Agent。</li>
+          </ol>
+        </section>
+        <section>
+          <h3>当前扫描到的扩展</h3>
+          <div className="capability-source-mini-list">
+            {extensions.length ? extensions.slice(0, 8).map((extension) => (
+              <span key={extensionKey(extension)}>
+                <Icon name={extensionIconName(extension)} />
+                {extension.name}
+                <small>{extension.kind === 'plugin' ? '插件' : '工具'}</small>
+              </span>
+            )) : <p>还没有扫描到工具或插件。</p>}
+          </div>
+        </section>
       </div>
     </div>
   );
@@ -968,7 +1086,12 @@ export function SkillWorkspacePage({ activeAgentId, activeSection }: { activeAge
             </div>
             <div className="capability-mine-layout">
               <section className="capability-mine-section is-primary">
-                <h3>技能 <span>{installedSkills.length}</span></h3>
+                <header className="capability-mine-section-head">
+                  <div>
+                    <h3>技能 <span>{installedSkills.length}</span></h3>
+                    <p>当前 Agent 会在对话中读取这些技能说明。</p>
+                  </div>
+                </header>
                 <div className="capability-resource-list">
                   {installedSkills.length ? installedSkills.map((skill) => (
                     <StoreResourceRow
@@ -983,36 +1106,44 @@ export function SkillWorkspacePage({ activeAgentId, activeSection }: { activeAge
                   )) : <Empty description="还没有安装技能" />}
                 </div>
               </section>
-              <aside className="capability-mine-aside">
-                <section className="capability-mine-section">
-                  <h3>工具 <span>{registeredTools.length}</span></h3>
-                  <div className="capability-resource-list">
-                    {registeredTools.length ? registeredTools.map((extension) => (
-                      <StoreResourceRow
-                        action={extensionAction}
-                        busyKey={extensionBusyKey}
-                        extension={extension}
-                        key={extensionKey(extension)}
-                        registered={extension}
-                      />
-                    )) : <Empty description="还没有注册工具" />}
+              <section className="capability-mine-section">
+                <header className="capability-mine-section-head">
+                  <div>
+                    <h3>工具 <span>{registeredTools.length}</span></h3>
+                    <p>可被 Agent 调用的外部动作与连接器。</p>
                   </div>
-                </section>
-                <section className="capability-mine-section">
-                  <h3>插件 <span>{registeredPlugins.length}</span></h3>
-                  <div className="capability-resource-list">
-                    {registeredPlugins.length ? registeredPlugins.map((extension) => (
-                      <StoreResourceRow
-                        action={extensionAction}
-                        busyKey={extensionBusyKey}
-                        extension={extension}
-                        key={extensionKey(extension)}
-                        registered={extension}
-                      />
-                    )) : <Empty description="还没有注册插件" />}
+                </header>
+                <div className="capability-resource-list">
+                  {registeredTools.length ? registeredTools.map((extension) => (
+                    <StoreResourceRow
+                      action={extensionAction}
+                      busyKey={extensionBusyKey}
+                      extension={extension}
+                      key={extensionKey(extension)}
+                      registered={extension}
+                    />
+                  )) : <MineEmptyState kind="tool" />}
+                </div>
+              </section>
+              <section className="capability-mine-section">
+                <header className="capability-mine-section-head">
+                  <div>
+                    <h3>插件 <span>{registeredPlugins.length}</span></h3>
+                    <p>扩展工作区、文件与运行时能力的插件。</p>
                   </div>
-                </section>
-              </aside>
+                </header>
+                <div className="capability-resource-list">
+                  {registeredPlugins.length ? registeredPlugins.map((extension) => (
+                    <StoreResourceRow
+                      action={extensionAction}
+                      busyKey={extensionBusyKey}
+                      extension={extension}
+                      key={extensionKey(extension)}
+                      registered={extension}
+                    />
+                  )) : <MineEmptyState kind="plugin" />}
+                </div>
+              </section>
             </div>
           </div>
         ) : (
