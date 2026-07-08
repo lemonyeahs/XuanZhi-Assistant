@@ -92,7 +92,7 @@ container_env_file() {
 }
 
 container_networks() {
-  inspect_value "$1" '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}'
+  inspect_value "$1" '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' | awk 'NF'
 }
 
 primary_network_from() {
@@ -225,6 +225,7 @@ EOF
 
   if [[ "$rebuild_ok" == "true" && ${#networks[@]} -gt 0 ]]; then
     for network in "${networks[@]}"; do
+      [[ -z "$network" ]] && continue
       [[ "$network" == "$primary_network" ]] && continue
       if ! docker network connect "$network" "$container" >/dev/null; then
         rebuild_ok=false
