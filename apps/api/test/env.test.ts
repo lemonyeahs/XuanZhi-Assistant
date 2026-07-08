@@ -16,6 +16,18 @@ afterEach(() => {
 });
 
 describe('env file loading', () => {
+  it('defaults to dedicated Agent containers and sidecar runtime', () => {
+    const config = loadConfig({});
+
+    expect(config.features.runtimeContainers).toBe(true);
+    expect(config.runtime.defaultType).toBe('sidecar');
+    expect(config.runtime.provisionOnRegister).toBe(true);
+    expect(config.runtime.startProvisionedContainers).toBe(true);
+    expect(config.runtime.sidecarUrl).toBeUndefined();
+    expect(config.openclaw.wsUrl).toBe('');
+    expect(config.openclaw.autoStart).toBe(false);
+  });
+
   it('loads OpenClaw Gateway configuration from the nearest ancestor .env file', () => {
     tempRoot = mkdtempSync(join(tmpdir(), 'xuanzhi-env-'));
     const nestedDirectory = join(tempRoot, 'apps', 'api');

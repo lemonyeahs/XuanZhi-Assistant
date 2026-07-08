@@ -9,7 +9,7 @@ SERVICE="${1:-api}"
 shift || true
 
 case "$SERVICE" in
-  nginx|web|api|postgres|redis|openclaw-sidecar)
+  nginx|web|api|postgres|redis)
     compose logs -f "$SERVICE" "$@"
     ;;
   "$EXTERNAL_MODEL_CONTAINER")
@@ -27,7 +27,7 @@ case "$SERVICE" in
 Unknown service/container: $SERVICE
 
 Known compose services:
-  nginx web api postgres redis openclaw-sidecar
+  nginx web api postgres redis
 
 For dynamic Agent containers, pass the full container name:
   ${AGENT_CONTAINER_PREFIX}agent_<agentId>

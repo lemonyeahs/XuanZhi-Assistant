@@ -1,6 +1,6 @@
 # 玄知助理
 
-玄知助理当前主线是一个多用户、多 Agent 的容器化工作台。目标不是只接入 OpenClaw，而是建立一套统一后端，让 OpenClaw、OpenCode、专业领域 Agent 等都能通过同一套 Sidecar Runtime 协议接入。
+玄知助理当前主线是一个多用户、多 Agent 的容器化工作台。目标不是只接入 OpenClaw，而是建立统一平台后端，让 OpenClaw、OpenCode、专业领域 Agent 等都能通过同一套 sidecar Runtime 协议接入。
 
 ## 当前链路
 
@@ -10,12 +10,19 @@
   -> web 前端
   -> api 统一后端
   -> AgentOrchestrator
-  -> Agent Sidecar :8787
+  -> 每个 Agent 的专属 Docker 容器
+  -> 容器内专属 sidecar :8787
   -> 具体 Runtime：OpenClaw / 后续其它 Agent
   -> 模型服务：OpenAI-compatible / vLLM
 ```
 
-当前一体机 Compose 基线仍使用共享 `openclaw-sidecar` 保证产品可用。正式目标是“一个用户的一个 Agent 实例一个容器，一个实例一个独立 volume”。
+当前规则：
+
+```text
+one Agent = one Docker container = one sidecar = one workspace volume
+```
+
+不存在当前可用的共享 sidecar 运行线。`openclaw-sidecar` 和 `dev-sidecar` 只属于旧线，不作为开发、部署或 smoke test 入口。
 
 ## 目录结构
 
@@ -32,37 +39,18 @@ templates/
     openclaw/                  OpenClaw Agent 镜像模板
 
 deploy/
-  docker-compose.server.yml    一体机/服务器部署基线
+  docker-compose.server.yml    平台服务部署基线
   nginx/                       反向代理配置
-  smoke-*.sh                   运行验收脚本
+  bin/                         部署、日志、smoke、数据库脚本
 
 docs/
-  Agent模板实例与存储分配设计.md
-  统一Agent Runtime协议.md
-  下一代平台设计/
-  过去架构归档/
-```
-
-## Docker 与 Agent 分配
-
-```text
-镜像 image      公共模板，所有用户可复用
-容器 container  某个 Agent 实例的运行进程
-volume          某个 Agent 实例的持久化工作区
-数据库          用户、模板、实例、容器、状态索引
-```
-
-OpenClaw 模板源码在：
-
-```text
-templates/agents/openclaw
-```
-
-容器内部约定：
-
-```text
-/app          镜像内程序层
-/workspace    Agent 实例持久化数据层
+  README.md                    当前文档入口
+  00-总览/                     当前架构边界
+  01-架构与运行时/             Agent 容器、sidecar、Runtime 协议
+  02-能力中心/                 技能、工具、插件和执行器路线
+  03-部署运维/                 Docker、端口、部署运维
+  04-数据协作/                 数据库、持久化、协作规则
+  90-历史参考/                 旧方案归档，只用于追溯
 ```
 
 ## 常用命令
@@ -73,7 +61,7 @@ templates/agents/openclaw
 corepack pnpm install
 ```
 
-开发启动：
+本地前端开发：
 
 ```bash
 corepack pnpm dev
@@ -91,25 +79,31 @@ corepack pnpm build
 corepack pnpm test
 ```
 
-一体机部署：
+平台部署：
 
 ```bash
-docker compose --env-file deploy/.env.server -f deploy/docker-compose.server.yml up -d --build
+bash deploy/bin/init-env.sh
+bash deploy/bin/platform-up.sh --build
+bash deploy/bin/platform-status.sh
 ```
 
-Sidecar 流式验收：
+运行验收：
 
 ```bash
-bash deploy/smoke-runtime-sidecar-stream.sh
+bash deploy/bin/smoke-all.sh
+bash deploy/smoke-host-runtime-api.sh
 ```
 
 ## 当前重要文档
 
 ```text
-docs/Agent模板实例与存储分配设计.md
-docs/统一Agent Runtime协议.md
-docs/基础设施与协作开发交接.md
-docs/开发任务优先级清单.md
+docs/README.md
+docs/00-总览/README.md
+docs/01-架构与运行时/统一Agent Runtime协议.md
+docs/01-架构与运行时/通用多Agent容器平台设计.md
+docs/02-能力中心/能力中心与工具插件运行路线图.md
+docs/03-部署运维/README.md
+docs/03-部署运维/开发端口与启动方式.md
 ```
 
-新开发优先遵守这些文档。`docs/过去架构归档/` 只作为历史参考。
+新开发优先遵守这些文档。`docs/90-历史参考/` 只作为历史参考。

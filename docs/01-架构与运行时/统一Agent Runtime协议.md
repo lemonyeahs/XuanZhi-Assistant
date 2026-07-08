@@ -249,7 +249,7 @@ corepack pnpm --filter @xuanzhi/web build
 
 ```text
 专属 Agent 容器: xuanzhi-agent-agent_79c79c61-aa3e-4929-ae03-7a7c34aa2366 healthy
-共享 sidecar: 默认未运行
+共享 sidecar: 不属于当前架构
 /health: ok，包含 extensions.invoke、capability-center.catalog、capability-center.install
 /agent/skills: 已安装 capability-center
 /agent/extensions: table-profiler implemented=true，mail-connector implemented=false
@@ -269,8 +269,9 @@ SidecarClient 已增加 NDJSON 流式解析测试，覆盖 status、delta、tool
 
 ```text
 runtimeType/templateId 表示 Agent 计划使用的模板或未来运行时类型。
-真正进入 sidecar 主链路必须有可连接的 sidecarUrl 或全局 XUANZHI_AGENT_SIDECAR_URL。
-没有 sidecarUrl 的 Agent 即使 templateId 是 openclaw-standard，也仍走 legacy-openclaw，直到容器创建并写回 sidecarUrl。
+当前主链路必须为 Agent 创建专属容器，并把该容器的 sidecarUrl 写回 Agent 记录。
+XUANZHI_AGENT_SIDECAR_URL 只允许作为兼容兜底，不是当前默认路径。
+没有 sidecarUrl 的 Agent 代表容器尚未成功创建或记录尚未写回，应修复容器编排或重新 provision，而不是退回共享 sidecar。
 ```
 
 UI 收尾规则：
@@ -301,11 +302,13 @@ OpenClaw 镜像/容器整理原则：
 当前主线容器形态:
   xuanzhi-agent-agent_<agentId>
   每个 Agent 独立容器
+  每个 Agent 独立 sidecar
   每个 Agent 独立 /workspace volume
 
 开发调试容器:
-  xuanzhi-platform-openclaw-sidecar-1
-  仅允许通过 dev-sidecar profile 手动启动
+  临时创建 xuanzhi-agent-<debug-id>
+  绑定独立 debug volume
+  调试完成后删除容器，保留或备份需要的 volume
 ```
 
-旧 prototype 镜像和临时测试容器如需保留，应标记为历史测试资产；当前主线只依赖 `2026.6.10-baseline` 镜像和专属 Agent 容器。
+旧 prototype 镜像、共享 sidecar 和临时测试容器如需保留，应标记为历史测试资产；当前主线只依赖 `2026.6.10-baseline` 镜像和专属 Agent 容器。

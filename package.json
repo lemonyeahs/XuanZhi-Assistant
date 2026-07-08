@@ -2,9 +2,10 @@
   "private": true,
   "packageManager": "pnpm@11.2.2+sha512.36e6621fad506178936455e70247b8808ef4ec25797a9f437a93281a020484e2607f6a469a22e982987c3dbb8866e3071514ab10a4a1749e06edcd1ec118436f",
   "scripts": {
-    "dev": "corepack pnpm -r --filter @xuanzhi/shared build && corepack pnpm --parallel --filter @xuanzhi/api --filter @xuanzhi/web dev",
+    "dev": "corepack pnpm -r --filter @xuanzhi/web dev",
     "dev:web": "corepack pnpm -r --filter @xuanzhi/web dev",
-    "dev:api": "corepack pnpm -r --filter @xuanzhi/api dev",
+    "dev:api": "docker compose -f deploy/docker-compose.server.yml -f deploy/docker-compose.local-dev.yml up -d api",
+    "dev:docker": "docker compose -f deploy/docker-compose.server.yml -f deploy/docker-compose.local-dev.yml up -d",
     "build": "corepack pnpm -r --filter @xuanzhi/shared --filter @xuanzhi/api --filter @xuanzhi/web --filter xuanzhi-artifacts build",
     "test": "corepack pnpm -r --filter @xuanzhi/api test",
     "test:mojibake": "node tools/check-mojibake.mjs",

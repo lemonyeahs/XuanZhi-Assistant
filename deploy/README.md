@@ -1,6 +1,6 @@
 # XuanZhi Docker Deployment
 
-This directory contains the portable Docker Compose deployment for XuanZhi. It is intended to run on any host with Docker Engine and Docker Compose v2: an appliance, a Linux server, a cloud VM, Docker Desktop, or a local development machine.
+This directory contains the portable Docker Compose deployment for XuanZhi. The platform stack runs nginx, web, api, postgres, and redis. User Agent runtime containers are created dynamically by the API.
 
 ## 1. Quick Start
 
@@ -54,22 +54,26 @@ XUANZHI_MODEL_BASE_URL
 XUANZHI_MODEL_NAME
 ```
 
-You can override the env file and Compose project name:
+Current runtime defaults:
 
-```bash
-export XUANZHI_ENV_FILE=/path/to/.env.server
-export XUANZHI_COMPOSE_PROJECT_NAME=xuanzhi-platform-dev
+```text
+XUANZHI_RUNTIME_CONTAINERS=true
+XUANZHI_RUNTIME_DEFAULT=sidecar
+XUANZHI_AGENT_PROVISION_ON_REGISTER=true
+XUANZHI_AGENT_START_ON_REGISTER=true
+XUANZHI_AGENT_SIDECAR_URL=
 ```
+
+`XUANZHI_AGENT_SIDECAR_URL` should stay empty for the current architecture. Each Agent gets its own sidecar URL when the API creates the Agent container.
 
 ## 3. Services
 
 ```text
-nginx             public HTTP entry, default port 8080
-web               frontend static assets
-api               backend, auth, Agent orchestration, Docker runtime
-postgres          PostgreSQL database
-redis             Redis infrastructure
-openclaw-sidecar  baseline Sidecar and Agent image build source
+nginx     public HTTP entry, default port 8080
+web       frontend static assets
+api       backend, auth, Agent orchestration, Docker runtime
+postgres  PostgreSQL database
+redis     Redis infrastructure
 ```
 
 Dynamic user Agent containers are created by the API and use the default prefix:
@@ -77,6 +81,15 @@ Dynamic user Agent containers are created by the API and use the default prefix:
 ```text
 xuanzhi-agent-
 ```
+
+Each Agent container owns its sidecar and workspace volume:
+
+```text
+xuanzhi-agent-agent_<id> -> http://xuanzhi-agent-agent_<id>:8787
+xuanzhi-agent-workspace-agent_<id>
+```
+
+There is no shared sidecar in the current deployment line. Do not start `openclaw-sidecar` or `dev-sidecar` as a current baseline.
 
 ## 4. Common Commands
 
@@ -115,7 +128,6 @@ Logs:
 ```bash
 bash deploy/bin/platform-logs.sh api
 bash deploy/bin/platform-logs.sh web
-bash deploy/bin/platform-logs.sh openclaw-sidecar
 ```
 
 Agent containers:
@@ -127,26 +139,13 @@ bash deploy/bin/agent-inspect.sh agent_<id>
 
 ## 5. Smoke Tests
 
-Run all smoke tests:
+Run all platform smoke tests:
 
 ```bash
 bash deploy/bin/smoke-all.sh
 ```
 
-Run a single smoke test:
-
-```bash
-bash deploy/smoke-runtime-sidecar-stream.sh
-bash deploy/smoke-host-runtime-api.sh
-bash deploy/smoke-openclaw-sidecar-chat.sh
-```
-
-Test a remote host:
-
-```bash
-XUANZHI_SMOKE_BASE_URL=http://<server-lan-ip>:8080 \
-  bash deploy/smoke-openclaw-sidecar-chat.sh
-```
+Runtime smoke tests should target a real per-Agent container created by the API, or a disposable manually created Agent test container with its own volume. Do not use a shared sidecar container as the smoke target.
 
 ## 6. Model Endpoint
 
@@ -174,16 +173,17 @@ Important volumes:
 <compose-project>_api-data
 <compose-project>_postgres-data
 <compose-project>_redis-data
-<compose-project>_openclaw-sidecar-workspace
 xuanzhi-agent-workspace-agent_<agentId>
 ```
 
 Do not delete volumes unless you have a backup and intend to remove the data.
 
-## 8. Detailed Manual
+## 8. Current Architecture Rule
 
-See:
+The current deployment line is:
 
 ```text
-docs/运行启动与保活手册.md
+one Agent = one Docker container = one sidecar = one workspace volume
 ```
+
+OpenClaw is an Agent template inside this rule. It is not the platform center.

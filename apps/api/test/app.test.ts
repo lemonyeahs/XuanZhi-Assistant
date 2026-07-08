@@ -398,6 +398,23 @@ function testAppConfig(overrides: Partial<Parameters<typeof buildApp>[0]> = {}) 
   } satisfies Parameters<typeof buildApp>[0];
 }
 
+function legacyOpenClawTestConfig() {
+  return testAppConfig({
+    features: {
+      pwa: false,
+      desktopShell: false,
+      runtimeContainers: false,
+    },
+    runtime: {
+      defaultType: 'legacy-openclaw',
+      sidecarUrl: undefined,
+      sidecarRequestTimeoutMs: 5_000,
+      provisionOnRegister: false,
+      startProvisionedContainers: true,
+    },
+  });
+}
+
 class FakeHostRuntime implements HostRuntime {
   readonly hostId = 'fake-host';
   readonly networks: string[] = [];
@@ -622,7 +639,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     workspaceRoot = mkdtempSync(join(tmpdir(), 'xuanzhi-workspace-'));
     process.env.OPENCLAW_WORKSPACE_ROOT = workspaceRoot;
     gateway.reset();
-    app = buildApp();
+    app = buildApp(legacyOpenClawTestConfig());
     await app.ready();
   });
 
@@ -1635,7 +1652,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     });
 
     await app.close();
-    app = buildApp();
+    app = buildApp(legacyOpenClawTestConfig());
     await app.ready();
 
     const restoredUser = await login(app, 'alice');

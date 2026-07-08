@@ -116,7 +116,7 @@ function booleanEnv(env: Env, key: string, defaultValue: boolean) {
 }
 
 export function loadConfig(env: Env = loadRuntimeEnv()): AppConfig {
-  const wsUrl = optionalEnv(env, 'OPENCLAW_WS_URL') ?? 'ws://127.0.0.1:18789';
+  const wsUrl = optionalEnv(env, 'OPENCLAW_WS_URL') ?? '';
   const password = optionalEnv(env, 'OPENCLAW_PASSWORD');
   const autoRegisterPlugin = optionalEnv(env, 'OPENCLAW_AUTO_REGISTER_PLUGIN') !== 'false';
 
@@ -140,20 +140,20 @@ export function loadConfig(env: Env = loadRuntimeEnv()): AppConfig {
     features: {
       pwa: booleanEnv(env, 'XUANZHI_FEATURE_PWA', true),
       desktopShell: booleanEnv(env, 'XUANZHI_FEATURE_DESKTOP_SHELL', true),
-      runtimeContainers: booleanEnv(env, 'XUANZHI_RUNTIME_CONTAINERS', false),
+      runtimeContainers: booleanEnv(env, 'XUANZHI_RUNTIME_CONTAINERS', true),
     },
     runtime: {
-      defaultType: optionalEnv(env, 'XUANZHI_RUNTIME_DEFAULT') === 'sidecar' ? 'sidecar' : 'legacy-openclaw',
+      defaultType: optionalEnv(env, 'XUANZHI_RUNTIME_DEFAULT') === 'legacy-openclaw' ? 'legacy-openclaw' : 'sidecar',
       sidecarUrl: optionalEnv(env, 'XUANZHI_AGENT_SIDECAR_URL'),
       sidecarRequestTimeoutMs: normalizeTimeoutMs(optionalEnv(env, 'XUANZHI_SIDECAR_REQUEST_TIMEOUT')),
-      provisionOnRegister: booleanEnv(env, 'XUANZHI_AGENT_PROVISION_ON_REGISTER', false),
+      provisionOnRegister: booleanEnv(env, 'XUANZHI_AGENT_PROVISION_ON_REGISTER', true),
       startProvisionedContainers: booleanEnv(env, 'XUANZHI_AGENT_START_ON_REGISTER', true),
     },
     openclaw: {
       wsUrl,
       password,
       requestTimeoutMs: normalizeTimeoutMs(optionalEnv(env, 'OPENCLAW_REQUEST_TIMEOUT')),
-      autoStart: booleanEnv(env, 'OPENCLAW_AUTO_START', true),
+      autoStart: booleanEnv(env, 'OPENCLAW_AUTO_START', false),
       autoRegisterPlugin,
       deviceIdentityPath: optionalEnv(env, 'OPENCLAW_DEVICE_IDENTITY_PATH') ?? '.openclaw-device.json',
       clientId: optionalEnv(env, 'OPENCLAW_CLIENT_ID') ?? 'gateway-client',
