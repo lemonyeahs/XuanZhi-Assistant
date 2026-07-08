@@ -412,6 +412,8 @@ function CapabilityActionMenu({
   menuLabel?: string;
   onDelete?: () => void;
 }) {
+  const [open, setOpen] = useState(false);
+
   return (
     <Popover
       content={(
@@ -421,6 +423,7 @@ function CapabilityActionMenu({
             type="button"
             disabled={disabled || busy}
             onClick={(event) => {
+              setOpen(false);
               event.stopPropagation();
               onDelete?.();
             }}
@@ -432,6 +435,8 @@ function CapabilityActionMenu({
         </div>
       )}
       overlayClassName="capability-action-popover"
+      open={open}
+      onOpenChange={setOpen}
       placement="bottomRight"
       trigger="click"
     >
@@ -440,7 +445,11 @@ function CapabilityActionMenu({
         className="capability-more-trigger"
         type="button"
         disabled={disabled && !busy}
-        onClick={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen((current) => !current);
+        }}
       >
         <Icon name="more" />
       </button>
