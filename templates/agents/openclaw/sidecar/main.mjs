@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, sep } from 'node:path';
 
@@ -14,6 +14,7 @@ const sidecarProtocolVersion = 1;
 const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'extensions.register', 'extensions.unregister', 'extensions.status', 'extensions.invoke', 'bundles.install', 'bundles.uninstall', 'bundles.status', 'capability-center.catalog', 'capability-center.install', 'model.configure'];
 const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
 const sessionLedgerWriteQueues = new Map();
+const systemSkillSlugs = new Set(['capability-center']);
 
 function sendJson(res, statusCode, body) {
   res.writeHead(statusCode, {
@@ -66,6 +67,68 @@ async function readWorkspaceJson(name, fallback) {
     return JSON.parse(await readWorkspaceFile(name));
   } catch {
     return fallback;
+  }
+}
+
+async function pathExists(path) {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function activeSkillDir(slug) {
+  return workspacePath(`skills/${slug}`);
+}
+
+function disabledSkillDir(slug) {
+  return workspacePath(`.xuanzhi/disabled-skills/${slug}`);
+}
+
+async function moveDirectory(source, target) {
+  if (!(await pathExists(source))) {
+    return false;
+  }
+  await rm(target, { recursive: true, force: true });
+  await mkdir(dirname(target), { recursive: true });
+  await rename(source, target);
+  return true;
+}
+
+async function ensureSkillActive(slug) {
+  await moveDirectory(disabledSkillDir(slug), activeSkillDir(slug));
+}
+
+async function ensureSkillInactive(slug) {
+  if (systemSkillSlugs.has(slug)) {
+    return false;
+  }
+  return moveDirectory(activeSkillDir(slug), disabledSkillDir(slug));
+}
+
+async function removeSkillFiles(slug) {
+  await Promise.all([
+    rm(activeSkillDir(slug), { recursive: true, force: true }),
+    rm(disabledSkillDir(slug), { recursive: true, force: true }),
+  ]);
+}
+
+async function reconcileSkillFiles(index) {
+  const installed = Array.isArray(index?.installed) ? index.installed : [];
+  for (const skill of installed) {
+    let slug;
+    try {
+      slug = safeSkillSlug(skill?.slug);
+    } catch {
+      continue;
+    }
+    if (skill.enabled === false) {
+      await ensureSkillInactive(slug);
+    } else {
+      await ensureSkillActive(slug);
+    }
   }
 }
 
@@ -783,7 +846,7 @@ async function uninstallBundle(slugValue) {
     const result = await uninstallSkill(templateSlug);
     removedSkill = result.removed;
   } catch {
-    await rm(workspacePath(`skills/${templateSlug}`), { recursive: true, force: true });
+    await removeSkillFiles(templateSlug);
   }
 
   return {
@@ -928,6 +991,7 @@ async function installSkill(body) {
     throw new Error('skillMarkdown is required');
   }
 
+  await rm(disabledSkillDir(skill.slug), { recursive: true, force: true });
   const basePath = `skills/${skill.slug}`;
   await writeWorkspaceFile(`${basePath}/SKILL.md`, skillMarkdown.endsWith('\n') ? skillMarkdown : `${skillMarkdown}\n`);
   await writeWorkspaceFile(`${basePath}/skill.json`, JSON.stringify(skill, null, 2));
@@ -949,7 +1013,11 @@ async function installSkill(body) {
 
 async function updateSkill(body) {
   const slug = safeSkillSlug(body.slug);
+  if (systemSkillSlugs.has(slug) && body.enabled === false) {
+    throw new Error(`System skill cannot be disabled: ${slug}`);
+  }
   const index = await readSkillIndex();
+  await reconcileSkillFiles(index);
   const current = index.installed.find((item) => item.slug === slug);
   if (!current) {
     throw new Error(`Skill is not installed: ${slug}`);
@@ -959,6 +1027,11 @@ async function updateSkill(body) {
     enabled: typeof body.enabled === 'boolean' ? body.enabled : current.enabled,
     updatedAt: new Date().toISOString(),
   };
+  if (next.enabled !== false) {
+    await ensureSkillActive(slug);
+  } else {
+    await ensureSkillInactive(slug);
+  }
   const installed = index.installed.map((item) => (item.slug === slug ? next : item));
   await writeSkillIndex({ version: 1, installed });
   return { ok: true, skill: next };
@@ -966,7 +1039,11 @@ async function updateSkill(body) {
 
 async function uninstallSkill(slugValue) {
   const slug = safeSkillSlug(slugValue);
+  if (systemSkillSlugs.has(slug)) {
+    throw new Error(`System skill cannot be uninstalled: ${slug}`);
+  }
   const index = await readSkillIndex();
+  await reconcileSkillFiles(index);
   const current = index.installed.find((item) => item.slug === slug);
   if (!current) {
     throw new Error(`Skill is not installed: ${slug}`);
@@ -974,7 +1051,7 @@ async function uninstallSkill(slugValue) {
 
   const installed = index.installed.filter((item) => item.slug !== slug);
   await writeSkillIndex({ version: 1, installed });
-  await rm(workspacePath(`skills/${slug}`), { recursive: true, force: true });
+  await removeSkillFiles(slug);
 
   return {
     ok: true,
@@ -986,6 +1063,7 @@ async function uninstallSkill(slugValue) {
 
 async function installedSkillsContext() {
   const index = await readSkillIndex();
+  await reconcileSkillFiles(index);
   const enabled = index.installed.filter((skill) => skill.enabled !== false);
   if (!enabled.length) return '';
   return [
@@ -2569,6 +2647,7 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/agent/skills') {
     const index = await readSkillIndex();
+    await reconcileSkillFiles(index);
     sendJson(res, 200, {
       ok: true,
       workspace,

@@ -59,9 +59,13 @@ POST /agent/chat
 ## 构建
 
 ```bash
-docker build \
-  -t xuanzhi/agent-openclaw:2026.6.10-baseline \
-  templates/agents/openclaw
+bash deploy/bin/agent-image-build.sh
+```
+
+修改 sidecar 后，如果要让已有 Agent 容器使用新代码，还需要保留 workspace volume 重建容器：
+
+```bash
+bash deploy/bin/agent-rebuild.sh --all
 ```
 
 ## 单独调试

@@ -137,6 +137,24 @@ bash deploy/bin/agent-list.sh
 bash deploy/bin/agent-inspect.sh agent_<id>
 ```
 
+Build the Agent runtime image after changing `templates/agents/openclaw/**`
+or `capabilities/**`:
+
+```bash
+bash deploy/bin/agent-image-build.sh
+```
+
+Rebuild existing per-Agent containers with the new image while keeping each
+Agent workspace volume:
+
+```bash
+bash deploy/bin/agent-rebuild.sh --all
+```
+
+`platform-up.sh --build` only rebuilds the platform Compose services
+(`web` and `api`). It does not rebuild `xuanzhi/agent-openclaw` and does not
+replace existing `xuanzhi-agent-*` containers.
+
 ## 5. Smoke Tests
 
 Run all platform smoke tests:

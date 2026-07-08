@@ -236,7 +236,7 @@ Bundle 的 `dependencies` 必须引用真实存在的 slug。不要把 bundle �
 
 - 写入当前 Agent 的 `config/bundles.json`，安装一个 `bundle-<slug>` 模板 Skill。
 - 对 `dependencies.skills`、`dependencies.tools`、`dependencies.plugins` 中的每一项调用能力中心安装接口。
-- Skill 会写入当前 Agent 的 `skills/<slug>/SKILL.md` 和 `config/skills.json`；已停用的 Skill 会被重新启用。
+- Skill 会写入当前 Agent 的 `/workspace/skills/<slug>/SKILL.md` 和 `/workspace/config/skills.json`；已停用的 Skill 会从 `/workspace/.xuanzhi/disabled-skills/<slug>` 移回活动目录并重新启用。
 - Tool/Plugin 会写入当前 Agent 的 `config/extensions.json`；已停用的扩展会被重新注册为启用状态。
 - 已安装且启用、已注册且启用的依赖会跳过，不视为错误。
 - 不存在或同步失败的依赖会返回为待处理结果，由前端提示用户；sidecar 不做自动回滚。
@@ -271,12 +271,14 @@ apps/web/src/components/assistant/SkillWorkspacePage.tsx
 
 能力中心必须同时支持加入和移除，四类能力的卸载边界不同：
 
-- Skill 卸载会从当前 Agent 的 `config/skills.json` 中移除记录，并删除 `/workspace/skills/<slug>`。
+- Skill 停用会把当前 Agent 的 `/workspace/skills/<slug>` 移到 `/workspace/.xuanzhi/disabled-skills/<slug>`，同时在 `/workspace/config/skills.json` 中保留 `enabled: false`。停用后的 Skill 不应继续出现在 OpenClaw 可扫描的活动技能目录里。
+- Skill 重新启用会把 `/workspace/.xuanzhi/disabled-skills/<slug>` 移回 `/workspace/skills/<slug>`，并更新 `enabled: true`。
+- Skill 卸载会从当前 Agent 的 `/workspace/config/skills.json` 中移除记录，并同时删除 `/workspace/skills/<slug>` 与 `/workspace/.xuanzhi/disabled-skills/<slug>`。
 - Tool 和 Plugin 的移除只会从当前 Agent 的 `config/extensions.json` 中删除注册记录，不删除仓库内 `capabilities/tools` 或 `capabilities/plugins` 的源文件。
 - Bundle 卸载只会从当前 Agent 的 `config/bundles.json` 中移除能力包记录，并卸载它生成的模板技能 `bundle-<slug>`。
 - Bundle 卸载不会自动删除它曾经同步安装或注册的依赖 Skill、Tool、Plugin，因为这些依赖可能被其他能力包或用户手动配置复用。需要清理依赖时，由用户在“我的能力”中逐项卸载或移除。
 
-实现上，删除入口应走当前 Agent 的 sidecar 接口，而不是直接修改仓库能力目录。仓库里的 `capabilities/**` 是能力目录源，Agent workspace 里的 `config/*.json` 和 `skills/*` 才是单个 Agent 的启用状态。
+实现上，启用、停用和删除入口都应走当前 Agent 的 sidecar 接口，而不是直接修改仓库能力目录。仓库里的 `capabilities/**` 是能力目录源，Agent workspace 里的 `config/*.json`、`skills/*` 和 `.xuanzhi/disabled-skills/*` 才是单个 Agent 的启用状态。
 
 ## 设计原则
 

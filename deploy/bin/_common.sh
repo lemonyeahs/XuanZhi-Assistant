@@ -8,6 +8,10 @@ COMPOSE_FILE="$REPO_ROOT/deploy/docker-compose.server.yml"
 PROJECT_NAME="${XUANZHI_COMPOSE_PROJECT_NAME:-xuanzhi-platform}"
 AGENT_CONTAINER_PREFIX="${XUANZHI_AGENT_CONTAINER_PREFIX:-xuanzhi-agent-}"
 AGENT_VOLUME_PREFIX="${XUANZHI_AGENT_VOLUME_PREFIX:-xuanzhi-agent-workspace-}"
+AGENT_NETWORK_NAME="${XUANZHI_AGENT_NETWORK_NAME:-xuanzhi-agent-net}"
+AGENT_TEMPLATE_ID="${XUANZHI_AGENT_TEMPLATE_ID:-openclaw-standard}"
+AGENT_IMAGE="${XUANZHI_AGENT_IMAGE:-xuanzhi/agent-openclaw:2026.6.10-baseline}"
+AGENT_DOCKERFILE="${XUANZHI_AGENT_DOCKERFILE:-$REPO_ROOT/templates/agents/openclaw/Dockerfile}"
 EXTERNAL_MODEL_CONTAINER="${XUANZHI_EXTERNAL_MODEL_CONTAINER:-}"
 
 compose() {
@@ -64,6 +68,8 @@ compose: $COMPOSE_FILE
 project: $PROJECT_NAME
 agent container prefix: $AGENT_CONTAINER_PREFIX
 agent volume prefix: $AGENT_VOLUME_PREFIX
+agent network: $AGENT_NETWORK_NAME
+agent image: $AGENT_IMAGE
 external model container: ${EXTERNAL_MODEL_CONTAINER:-<not configured>}
 EOF
 }
