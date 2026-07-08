@@ -164,6 +164,25 @@ export type SidecarBundle = {
   updatedAt?: string;
 };
 
+export type SidecarBundleDependencyStatus =
+  | 'already-installed'
+  | 'already-registered'
+  | 'missing'
+  | 'not-implemented'
+  | 'requires-confirmation'
+  | 'failed';
+
+export type SidecarBundleDependencyResult = {
+  kind: 'skill' | 'tool' | 'plugin';
+  slug: string;
+  status: SidecarBundleDependencyStatus;
+  name?: string;
+  riskLevel?: 'low' | 'medium' | 'high';
+  permissions?: Array<{ scope: string; reason: string; required?: boolean }>;
+  reason?: string;
+  message?: string;
+};
+
 export type SidecarSession = SessionInfo & {
   runtimeSessionKey?: string;
 };
@@ -290,10 +309,33 @@ export class SidecarClient implements AgentRuntimeClient {
   }
 
   async installBundle(input: SidecarBundle) {
-    return this.request<{ ok: boolean; installed: SidecarBundle; bundles: SidecarBundle[]; installedSkill?: SidecarSkill }>(
+    return this.request<{
+      ok: boolean;
+      installed: SidecarBundle;
+      bundles: SidecarBundle[];
+      installedSkill?: SidecarSkill;
+      installedTemplateSkill?: SidecarSkill;
+      installedSkills?: SidecarSkill[];
+      registeredExtensions?: SidecarExtension[];
+      skipped?: SidecarBundleDependencyResult[];
+      missing?: SidecarBundleDependencyResult[];
+      failed?: SidecarBundleDependencyResult[];
+    }>(
       'POST',
       '/agent/bundles/install',
       input,
+    );
+  }
+
+  async uninstallBundle(slug: string) {
+    return this.request<{
+      ok: boolean;
+      removed: SidecarBundle;
+      removedSkill?: SidecarSkill;
+      bundles: SidecarBundle[];
+    }>(
+      'DELETE',
+      `/agent/bundles/${encodeURIComponent(slug)}`,
     );
   }
 
@@ -321,6 +363,13 @@ export class SidecarClient implements AgentRuntimeClient {
       'POST',
       '/agent/extensions/register',
       input,
+    );
+  }
+
+  async unregisterExtension(kind: SidecarExtension['kind'], slug: string) {
+    return this.request<{ ok: boolean; removed: SidecarExtension; extensions: SidecarExtension[] }>(
+      'DELETE',
+      `/agent/extensions/${encodeURIComponent(kind)}/${encodeURIComponent(slug)}`,
     );
   }
 

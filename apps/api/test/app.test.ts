@@ -2772,6 +2772,202 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     }
   });
 
+  it('unregisters plugin and tool extensions from the owning agent sidecar', async () => {
+    const requests: Array<{ method?: string; url: string }> = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      requests.push({ method: init?.method, url });
+      if (url.endsWith('/agent/extensions/tool/mail-connector')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          removed: { kind: 'tool', slug: 'mail-connector' },
+          extensions: [],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const extensionApp = buildApp(testAppConfig({
+      features: {
+        pwa: false,
+        desktopShell: false,
+        runtimeContainers: false,
+      },
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://sidecar.test',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: false,
+      },
+    }));
+    await extensionApp.ready();
+
+    try {
+      const userA = await login(extensionApp, 'alice');
+      const response = await extensionApp.inject({
+        method: 'DELETE',
+        url: `/api/agents/${userA.agent?.id}/extensions/tool/mail-connector`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(requests).toContainEqual({
+        method: 'DELETE',
+        url: 'http://sidecar.test/agent/extensions/tool/mail-connector',
+      });
+      expect(response.json()).toMatchObject({
+        removed: { kind: 'tool', slug: 'mail-connector' },
+        extensions: [],
+      });
+    } finally {
+      await extensionApp.close();
+    }
+  });
+
+  it('forwards bundle dependency sync results from the owning agent sidecar', async () => {
+    const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      requests.push({ url, body });
+      if (url.endsWith('/agent/bundles/install')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          installed: body,
+          bundles: [body],
+          installedSkill: {
+            slug: `bundle-${body?.slug}`,
+            name: `${body?.name}模板`,
+            version: body?.version,
+          },
+          installedTemplateSkill: {
+            slug: `bundle-${body?.slug}`,
+            name: `${body?.name}模板`,
+            version: body?.version,
+          },
+          installedSkills: [
+            { slug: 'complex-task-orchestrator', name: '复杂任务编排器', version: '1.0.0' },
+          ],
+          registeredExtensions: [
+            { kind: 'tool', slug: 'table-profiler', name: '表格画像工具', version: '0.1.0' },
+          ],
+          skipped: [
+            { kind: 'plugin', slug: 'workspace-artifacts', status: 'not-implemented' },
+          ],
+          missing: [],
+          failed: [],
+        }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const bundleApp = buildApp(testAppConfig({
+      features: {
+        pwa: false,
+        desktopShell: false,
+        runtimeContainers: false,
+      },
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://sidecar.test',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: false,
+      },
+    }));
+    await bundleApp.ready();
+
+    try {
+      const userA = await login(bundleApp, 'alice');
+      const response = await bundleApp.inject({
+        method: 'POST',
+        url: `/api/agents/${userA.agent?.id}/bundles/install`,
+        headers: { authorization: `Bearer ${userA.token}` },
+        payload: { slug: 'developer-delivery-suite' },
+      });
+
+      expect(response.statusCode).toBe(201);
+      expect(requests.find((request) => request.url.endsWith('/agent/bundles/install'))?.body).toMatchObject({
+        slug: 'developer-delivery-suite',
+        dependencies: expect.objectContaining({
+          skills: expect.arrayContaining(['complex-task-orchestrator']),
+          tools: expect.arrayContaining(['table-profiler']),
+          plugins: expect.arrayContaining(['workspace-artifacts']),
+        }),
+      });
+      expect(response.json()).toMatchObject({
+        installedTemplateSkill: expect.objectContaining({ slug: 'bundle-developer-delivery-suite' }),
+        installedSkills: [
+          expect.objectContaining({ slug: 'complex-task-orchestrator' }),
+        ],
+        registeredExtensions: [
+          expect.objectContaining({ kind: 'tool', slug: 'table-profiler' }),
+        ],
+        skipped: [
+          expect.objectContaining({ kind: 'plugin', slug: 'workspace-artifacts', status: 'not-implemented' }),
+        ],
+      });
+    } finally {
+      await bundleApp.close();
+    }
+  });
+
+  it('uninstalls bundle records through the owning agent sidecar', async () => {
+    const requests: Array<{ method?: string; url: string }> = [];
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      requests.push({ method: init?.method, url });
+      if (url.endsWith('/agent/bundles/developer-delivery-suite')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          removed: { slug: 'developer-delivery-suite' },
+          removedSkill: { slug: 'bundle-developer-delivery-suite' },
+          bundles: [],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const bundleApp = buildApp(testAppConfig({
+      features: {
+        pwa: false,
+        desktopShell: false,
+        runtimeContainers: false,
+      },
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://sidecar.test',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: false,
+      },
+    }));
+    await bundleApp.ready();
+
+    try {
+      const userA = await login(bundleApp, 'alice');
+      const response = await bundleApp.inject({
+        method: 'DELETE',
+        url: `/api/agents/${userA.agent?.id}/bundles/developer-delivery-suite`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(requests).toContainEqual({
+        method: 'DELETE',
+        url: 'http://sidecar.test/agent/bundles/developer-delivery-suite',
+      });
+      expect(response.json()).toMatchObject({
+        removed: { slug: 'developer-delivery-suite' },
+        removedSkill: { slug: 'bundle-developer-delivery-suite' },
+        bundles: [],
+      });
+    } finally {
+      await bundleApp.close();
+    }
+  });
+
   it('treats older sidecars without extension endpoints as unsupported instead of fatal', async () => {
     globalThis.fetch = vi.fn(async (input) => {
       const url = String(input);

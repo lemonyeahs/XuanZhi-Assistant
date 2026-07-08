@@ -130,4 +130,31 @@ export function registerExtensionRoutes(app: FastifyInstance, dependencies: AppD
       return handleExtensionError(reply, '注册扩展', error);
     }
   });
+
+  app.delete('/api/agents/:agentId/extensions/:kind/:slug', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+
+    const { agentId, kind, slug } = request.params as { agentId: string; kind: string; slug: string };
+    const agent = dependencies.store.getAgent(agentId);
+    if (!assertAgentAccess(agent, auth.user.id, auth.user.role === 'admin')) {
+      return reply.status(404).send({ message: 'Agent 不存在' });
+    }
+    if (!isExtensionKind(kind) || !slug) {
+      return reply.status(400).send({ message: '请提供有效的插件或工具类型与 slug' });
+    }
+
+    try {
+      const client = await ensureAgentSidecar(agent!, dependencies);
+      return await client.unregisterExtension(kind, slug);
+    } catch (error) {
+      if (isUnsupportedExtensionEndpoint(error)) {
+        return reply.status(409).send({
+          message: '当前 Agent 容器的 Sidecar 版本不支持移除扩展，请重建该 Agent 容器并保留 workspace volume。',
+          unsupported: true,
+        });
+      }
+      return handleExtensionError(reply, '移除扩展', error);
+    }
+  });
 }

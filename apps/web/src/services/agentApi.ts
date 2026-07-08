@@ -84,6 +84,25 @@ export type InstalledAgentBundle = CapabilityBundleItem & {
   updatedAt?: string;
 };
 
+export type BundleDependencyStatus =
+  | 'already-installed'
+  | 'already-registered'
+  | 'missing'
+  | 'not-implemented'
+  | 'requires-confirmation'
+  | 'failed';
+
+export type BundleDependencyResult = {
+  kind: 'skill' | 'tool' | 'plugin';
+  slug: string;
+  status: BundleDependencyStatus;
+  name?: string;
+  riskLevel?: 'low' | 'medium' | 'high';
+  permissions?: Array<{ scope: string; reason: string; required?: boolean }>;
+  reason?: string;
+  message?: string;
+};
+
 export type OpenClawProfileFile = {
   name: string;
   content: string;
@@ -279,6 +298,15 @@ export function registerAgentExtension(agentId: string, extension: Pick<Capabili
   );
 }
 
+export function unregisterAgentExtension(agentId: string, extension: Pick<CapabilityExtensionItem, 'kind' | 'slug'>) {
+  return authFetch<{ ok: boolean; removed: RegisteredAgentExtension; extensions: RegisteredAgentExtension[] }>(
+    `/api/agents/${agentId}/extensions/${encodeURIComponent(extension.kind)}/${encodeURIComponent(extension.slug)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
 export function listAgentBundles(agentId: string) {
   return authFetch<{ ok: boolean; bundles: InstalledAgentBundle[] }>(`/api/agents/${agentId}/bundles`);
 }
@@ -289,11 +317,31 @@ export function installAgentBundle(agentId: string, slug: string) {
     installed: InstalledAgentBundle;
     bundles: InstalledAgentBundle[];
     installedSkill?: InstalledAgentSkill;
+    installedTemplateSkill?: InstalledAgentSkill;
+    installedSkills?: InstalledAgentSkill[];
+    registeredExtensions?: RegisteredAgentExtension[];
+    skipped?: BundleDependencyResult[];
+    missing?: BundleDependencyResult[];
+    failed?: BundleDependencyResult[];
   }>(
     `/api/agents/${agentId}/bundles/install`,
     {
       method: 'POST',
       body: JSON.stringify({ slug }),
+    },
+  );
+}
+
+export function uninstallAgentBundle(agentId: string, slug: string) {
+  return authFetch<{
+    ok: boolean;
+    removed: InstalledAgentBundle;
+    removedSkill?: InstalledAgentSkill;
+    bundles: InstalledAgentBundle[];
+  }>(
+    `/api/agents/${agentId}/bundles/${encodeURIComponent(slug)}`,
+    {
+      method: 'DELETE',
     },
   );
 }

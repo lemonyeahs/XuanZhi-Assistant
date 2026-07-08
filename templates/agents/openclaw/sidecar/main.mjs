@@ -11,7 +11,7 @@ const gatewayUrl = `ws://${process.env.OPENCLAW_GATEWAY_HOST ?? '127.0.0.1'}:${p
 const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-token';
 const capabilityRoot = process.env.XUANZHI_CAPABILITY_ROOT ?? '/app/capabilities';
 const sidecarProtocolVersion = 1;
-const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'extensions.register', 'extensions.status', 'extensions.invoke', 'bundles.install', 'bundles.status', 'capability-center.catalog', 'capability-center.install', 'model.configure'];
+const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'extensions.register', 'extensions.unregister', 'extensions.status', 'extensions.invoke', 'bundles.install', 'bundles.uninstall', 'bundles.status', 'capability-center.catalog', 'capability-center.install', 'model.configure'];
 const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
 const sessionLedgerWriteQueues = new Map();
 
@@ -558,10 +558,130 @@ function bundleSkillMarkdown(bundle) {
     '## 边界',
     '',
     '- 能力包是任务模板，不是子 Agent。',
-    '- 能力包安装不等于所有工具都可真实执行；必须以 Registered Tools and Plugins 中的 runtime.implemented 为准。',
+    '- 能力包安装会通过能力中心安装接口同步依赖技能、工具和插件，并重新启用已停用的依赖能力。',
+    '- 工具和插件被注册后不代表可以绕过执行边界；真实调用前仍必须以 Registered Tools and Plugins 中的 runtime.implemented、permissions 和 confirmation 为准。',
     '- 涉及发送、写入、同步、外部网络或敏感信息时，必须先让用户确认。',
     '',
   ].join('\n');
+}
+
+function dependencyRecord(kind, slug, status, item, reason) {
+  const confirmation = item?.confirmation && typeof item.confirmation === 'object' ? item.confirmation : undefined;
+  const riskLevel = confirmation?.riskLevel || item?.riskLevel;
+  return {
+    kind,
+    slug,
+    status,
+    ...(item?.name ? { name: item.name } : {}),
+    ...(riskLevel ? { riskLevel } : {}),
+    ...(Array.isArray(item?.permissions) && item.permissions.length ? { permissions: item.permissions } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+async function syncBundleDependencies(bundle) {
+  const dependencies = bundle.dependencies || { skills: [], tools: [], plugins: [] };
+  const installedSkills = [];
+  const registeredExtensions = [];
+  const skipped = [];
+  const missing = [];
+  const failed = [];
+
+  const skillIndex = await readSkillIndex();
+  const installedSkillsBySlug = new Map(skillIndex.installed.map((skill) => [skill.slug, skill]));
+  for (const rawSlug of dependencies.skills || []) {
+    let slug;
+    try {
+      slug = safeSkillSlug(rawSlug);
+    } catch (error) {
+      failed.push({
+        kind: 'skill',
+        slug: String(rawSlug || ''),
+        status: 'failed',
+        message: error instanceof Error ? error.message : String(error),
+      });
+      continue;
+    }
+    const installedSkill = installedSkillsBySlug.get(slug);
+    if (installedSkill && installedSkill.enabled !== false) {
+      skipped.push(dependencyRecord('skill', slug, 'already-installed'));
+      continue;
+    }
+    try {
+      const result = await installCapabilityCenterItem({ kind: 'skill', slug });
+      const installedSkillResult = result.installed?.installed;
+      if (installedSkillResult) {
+        installedSkillsBySlug.set(slug, installedSkillResult);
+        installedSkills.push(installedSkillResult);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/Capability not found/i.test(message)) {
+        missing.push(dependencyRecord('skill', slug, 'missing', undefined, 'Skill is not present in the capability catalog'));
+        continue;
+      }
+      failed.push({
+        kind: 'skill',
+        slug,
+        status: 'failed',
+        message,
+      });
+    }
+  }
+
+  const extensionIndex = await readExtensionIndex();
+  const registeredByKey = new Map(extensionIndex.extensions.map((extension) => [`${extension.kind}:${extension.slug}`, extension]));
+  for (const kind of ['tool', 'plugin']) {
+    const slugs = kind === 'tool' ? dependencies.tools || [] : dependencies.plugins || [];
+    for (const rawSlug of slugs) {
+      let slug;
+      try {
+        slug = safeSkillSlug(rawSlug);
+      } catch (error) {
+        failed.push({
+          kind,
+          slug: String(rawSlug || ''),
+          status: 'failed',
+          message: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
+      const key = `${kind}:${slug}`;
+      const registeredExtension = registeredByKey.get(key);
+      if (registeredExtension && registeredExtension.enabled !== false) {
+        skipped.push(dependencyRecord(kind, slug, 'already-registered'));
+        continue;
+      }
+      try {
+        const result = await installCapabilityCenterItem({ kind, slug });
+        const registered = result.registered?.registered;
+        if (registered) {
+          registeredByKey.set(key, registered);
+          registeredExtensions.push(registered);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/Capability not found/i.test(message)) {
+          missing.push(dependencyRecord(kind, slug, 'missing', undefined, `${kind} is not present in the capability catalog`));
+          continue;
+        }
+        failed.push({
+          kind,
+          slug,
+          status: 'failed',
+          message,
+        });
+      }
+    }
+  }
+
+  return {
+    installedSkills,
+    registeredExtensions,
+    skipped,
+    missing,
+    failed,
+  };
 }
 
 async function registerExtension(body) {
@@ -576,6 +696,30 @@ async function registerExtension(body) {
     ok: true,
     workspace,
     registered: extension,
+    extensions,
+    configPath: 'config/extensions.json',
+    restartRequired: false,
+  };
+}
+
+async function unregisterExtension(kindValue, slugValue) {
+  const kind = String(kindValue || '').trim();
+  if (kind !== 'plugin' && kind !== 'tool') {
+    throw new Error(`Invalid extension kind: ${kindValue}`);
+  }
+  const slug = safeSkillSlug(slugValue);
+  const index = await readExtensionIndex();
+  const current = index.extensions.find((item) => item.kind === kind && item.slug === slug);
+  if (!current) {
+    throw new Error(`Extension is not registered: ${kind}:${slug}`);
+  }
+
+  const extensions = index.extensions.filter((item) => !(item.kind === kind && item.slug === slug));
+  await writeExtensionIndex({ version: 1, extensions });
+  return {
+    ok: true,
+    workspace,
+    removed: current,
     extensions,
     configPath: 'config/extensions.json',
     restartRequired: false,
@@ -599,7 +743,7 @@ async function installBundle(body) {
   ].sort((left, right) => left.slug.localeCompare(right.slug));
   await writeBundleIndex({ version: 1, bundles });
 
-  const installedSkill = await installSkill({
+  const installedTemplateSkill = await installSkill({
     slug: `bundle-${bundle.slug}`,
     name: `${bundle.name}模板`,
     version: bundle.version,
@@ -607,13 +751,47 @@ async function installBundle(body) {
     summary: bundle.summary,
     skillMarkdown: bundleSkillMarkdown(bundle),
   });
+  const sync = await syncBundleDependencies(bundle);
 
   return {
     ok: true,
     workspace,
     installed: bundle,
     bundles,
-    installedSkill: installedSkill.installed,
+    installedSkill: installedTemplateSkill.installed,
+    installedTemplateSkill: installedTemplateSkill.installed,
+    ...sync,
+    configPath: 'config/bundles.json',
+    restartRequired: false,
+  };
+}
+
+async function uninstallBundle(slugValue) {
+  const slug = safeSkillSlug(slugValue);
+  const index = await readBundleIndex();
+  const current = index.bundles.find((item) => item.slug === slug);
+  if (!current) {
+    throw new Error(`Bundle is not installed: ${slug}`);
+  }
+
+  const bundles = index.bundles.filter((item) => item.slug !== slug);
+  await writeBundleIndex({ version: 1, bundles });
+
+  let removedSkill;
+  const templateSlug = `bundle-${slug}`;
+  try {
+    const result = await uninstallSkill(templateSlug);
+    removedSkill = result.removed;
+  } catch {
+    await rm(workspacePath(`skills/${templateSlug}`), { recursive: true, force: true });
+  }
+
+  return {
+    ok: true,
+    workspace,
+    removed: current,
+    removedSkill,
+    bundles,
     configPath: 'config/bundles.json',
     restartRequired: false,
   };
@@ -2492,11 +2670,42 @@ async function handle(req, res) {
     return;
   }
 
+  if (req.method === 'DELETE' && url.pathname.startsWith('/agent/extensions/')) {
+    try {
+      const [, , , encodedKind, encodedSlug] = url.pathname.split('/');
+      const result = await unregisterExtension(
+        decodeURIComponent(encodedKind || ''),
+        decodeURIComponent(encodedSlug || ''),
+      );
+      sendJson(res, 200, result);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/agent/bundles/install') {
     try {
       const body = await readJson(req);
       const result = await installBundle(body);
       sendJson(res, 201, result);
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'DELETE' && url.pathname.startsWith('/agent/bundles/')) {
+    try {
+      const slug = decodeURIComponent(url.pathname.replace('/agent/bundles/', ''));
+      const result = await uninstallBundle(slug);
+      sendJson(res, 200, result);
     } catch (error) {
       sendJson(res, 400, {
         ok: false,

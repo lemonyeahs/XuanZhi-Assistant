@@ -116,4 +116,25 @@ export function registerBundleRoutes(app: FastifyInstance, dependencies: AppDepe
       return handleBundleError(reply, '安装能力包', error);
     }
   });
+
+  app.delete('/api/agents/:agentId/bundles/:slug', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) return;
+
+    const { agentId, slug } = request.params as { agentId: string; slug: string };
+    const agent = dependencies.store.getAgent(agentId);
+    if (!assertAgentAccess(agent, auth.user.id, auth.user.role === 'admin')) {
+      return reply.status(404).send({ message: 'Agent not found' });
+    }
+    if (!slug) {
+      return reply.status(400).send({ message: 'Bundle slug is required' });
+    }
+
+    try {
+      const client = await ensureAgentSidecar(agent!, dependencies);
+      return await client.uninstallBundle(slug);
+    } catch (error) {
+      return handleBundleError(reply, 'Uninstall capability bundle', error);
+    }
+  });
 }
