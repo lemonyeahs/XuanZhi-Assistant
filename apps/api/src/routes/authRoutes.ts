@@ -108,4 +108,21 @@ export function registerAuthRoutes(app: FastifyInstance, dependencies: AppDepend
     dependencies.services.auth.logout(auth.token);
     return reply.status(204).send();
   });
+
+  app.post('/api/auth/password', async (request, reply) => {
+    const auth = requireUserAuth(request, reply, dependencies);
+    if (!auth) {
+      return;
+    }
+    const body = request.body as { currentPassword?: string; nextPassword?: string };
+    const result = dependencies.services.auth.changePassword(
+      auth.user.id,
+      body.currentPassword,
+      body.nextPassword,
+    );
+    if ('error' in result) {
+      return reply.status(result.status ?? 400).send({ message: result.error });
+    }
+    return result.data;
+  });
 }

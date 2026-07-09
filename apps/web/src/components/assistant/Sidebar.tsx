@@ -425,7 +425,7 @@ export function Sidebar({
         title="设置"
         open={settingsOpen}
         footer={null}
-        width={840}
+        width={960}
         className="settings-modal"
         centered
         onCancel={() => setSettingsOpen(false)}
@@ -436,20 +436,26 @@ export function Sidebar({
         title="个人"
         open={profileOpen}
         footer={null}
-        width={420}
+        width={360}
         className="profile-modal"
         centered
         onCancel={() => setProfileOpen(false)}
       >
         <div className="profile-popover-panel">
-          <Avatar size={54} icon={<Icon name="user" />} />
+          <Avatar size={52} icon={<Icon name="user" />} />
           <div className="profile-popover-copy">
             <Text strong>{currentUser.name}</Text>
             <Text type="secondary">{currentUser.role === 'admin' ? '管理员账号' : '普通用户账号'}</Text>
           </div>
           <div className="profile-popover-actions">
-            <Button onClick={() => { setProfileOpen(false); setSettingsOpen(true); }}>打开设置</Button>
-            <Button type="text" onClick={onLogout}>退出登录</Button>
+            <Button className="profile-action-button" onClick={() => { setProfileOpen(false); setSettingsOpen(true); }}>
+              <Icon name="settings" />
+              打开设置
+            </Button>
+            <Button type="text" className="profile-action-button is-subtle" onClick={onLogout}>
+              <Icon name="log-out" />
+              退出登录
+            </Button>
           </div>
         </div>
       </Modal>

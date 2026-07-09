@@ -43,6 +43,23 @@ export function createAuthService(store: MemoryStore) {
     logout(token: string) {
       store.deleteSession(token);
     },
+
+    changePassword(userId: string, currentPassword: string | undefined, nextPassword: string | undefined) {
+      if (!currentPassword) {
+        return { error: '请输入当前密码' as const, status: 400 };
+      }
+      if (!nextPassword || nextPassword.length < 6) {
+        return { error: '新密码至少需要 6 位' as const, status: 400 };
+      }
+      if (!store.verifyPassword(userId, currentPassword)) {
+        return { error: '当前密码不正确' as const, status: 403 };
+      }
+      const user = store.updateUserPassword(userId, nextPassword);
+      if (!user) {
+        return { error: '用户不存在' as const, status: 404 };
+      }
+      return { data: user };
+    },
   };
 }
 

@@ -1015,6 +1015,51 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     });
   });
 
+  it('allows a signed-in user to change their own password', async () => {
+    const registered = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        username: 'password-user',
+        name: 'Password User',
+        password: 'old-password',
+      },
+    });
+    expect(registered.statusCode).toBe(201);
+    const { token } = registered.json<LoginResponse>();
+
+    const change = await app.inject({
+      method: 'POST',
+      url: '/api/auth/password',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        currentPassword: 'old-password',
+        nextPassword: 'new-password',
+      },
+    });
+    expect(change.statusCode).toBe(200);
+
+    const oldLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: {
+        username: 'password-user',
+        password: 'old-password',
+      },
+    });
+    expect(oldLogin.statusCode).toBe(401);
+
+    const newLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: {
+        username: 'password-user',
+        password: 'new-password',
+      },
+    });
+    expect(newLogin.statusCode).toBe(200);
+  });
+
   it('creates an isolated local agent during registration and defers Gateway creation', async () => {
     const response = await app.inject({
       method: 'POST',

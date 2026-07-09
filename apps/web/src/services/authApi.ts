@@ -26,6 +26,13 @@ export function logout() {
   });
 }
 
+export function changePassword(input: { currentPassword: string; nextPassword: string }) {
+  return authFetch<User>('/api/auth/password', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
 export function gatewayStatus() {
   return authFetch<{ status: string; health: string; lastError: string | null }>('/api/gateway/status');
 }
