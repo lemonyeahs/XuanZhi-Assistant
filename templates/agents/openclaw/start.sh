@@ -2,11 +2,11 @@
 set -eu
 
 run_as_node() {
-  su -s /bin/sh node -c "$*"
+  su -m -s /bin/sh node -c "$*"
 }
 
 run_as_sidecar() {
-  su -s /bin/sh sidecar -c "$*"
+  su -m -s /bin/sh sidecar -c "$*"
 }
 
 mkdir -p \
