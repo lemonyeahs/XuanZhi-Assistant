@@ -664,7 +664,7 @@ function bundleSkillMarkdown(bundle) {
     '## 边界',
     '',
     '- 能力包是任务模板，不是子 Agent。',
-    '- 能力包安装会通过能力中心安装接口同步并启用声明依赖；如果用户点击“补齐依赖”，缺失或停用的依赖会被重新安装到当前 Agent 的活动能力集合。',
+    '- 能力包安装会通过能力中心安装接口一次性同步并启用声明依赖；缺失或停用的依赖会被重新安装到当前 Agent 的活动能力集合，无法同步时能力包安装应失败并向用户说明原因。',
     '- 工具和插件被注册后不代表可以绕过执行边界；真实调用前仍必须以 Registered Tools and Plugins 中的 runtime.implemented、permissions 和 confirmation 为准。',
     '- 涉及发送、写入、同步、外部网络或敏感信息时，必须先让用户确认。',
     '',
@@ -683,6 +683,15 @@ function dependencyRecord(kind, slug, status, item, reason) {
     ...(Array.isArray(item?.permissions) && item.permissions.length ? { permissions: item.permissions } : {}),
     ...(reason ? { reason } : {}),
   };
+}
+
+function dependencyFailureMessage(items) {
+  return items
+    .map((item) => {
+      const label = `${item.kind}:${item.slug}`;
+      return item.message ? `${label} (${item.message})` : label;
+    })
+    .join(', ');
 }
 
 async function syncBundleDependencies(bundle) {
@@ -785,6 +794,14 @@ async function syncBundleDependencies(bundle) {
   const finalSkillIndex = await readSkillIndex();
   await reconcileSkillFiles(finalSkillIndex);
   const finalExtensionIndex = await readExtensionIndex();
+
+  if (missing.length || failed.length) {
+    const parts = [
+      missing.length ? `missing: ${dependencyFailureMessage(missing)}` : '',
+      failed.length ? `failed: ${dependencyFailureMessage(failed)}` : '',
+    ].filter(Boolean);
+    throw new Error(`Capability bundle dependency sync failed (${parts.join('; ')})`);
+  }
 
   return {
     installedSkills,

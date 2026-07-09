@@ -313,17 +313,9 @@ function compactDescription(text: string, maxLength = 30) {
   return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized;
 }
 
-function bundlePendingDependencyCount(result: Awaited<ReturnType<typeof installAgentBundle>>) {
-  const skippedPending = (result.skipped ?? [])
-    .filter((item) => item.status !== 'already-installed' && item.status !== 'already-registered' && item.status !== 'not-implemented')
-    .length;
-  return skippedPending + (result.missing?.length ?? 0) + (result.failed?.length ?? 0);
-}
-
 function bundleInstallMessage(result: Awaited<ReturnType<typeof installAgentBundle>>) {
   const skillCount = result.installedSkills?.length ?? 0;
   const extensionCount = result.registeredExtensions?.length ?? 0;
-  const pendingCount = bundlePendingDependencyCount(result);
   const contractOnlyCount = (result.skipped ?? []).filter((item) => item.status === 'not-implemented').length;
   const syncedParts = [
     skillCount ? `${skillCount} 个技能` : '',
@@ -331,9 +323,7 @@ function bundleInstallMessage(result: Awaited<ReturnType<typeof installAgentBund
   ].filter(Boolean);
   const syncText = syncedParts.length ? `，已同步 ${syncedParts.join('、')}` : '';
   const contractText = contractOnlyCount ? `；${contractOnlyCount} 个扩展为预留接口` : '';
-  return pendingCount
-    ? `能力包已安装${syncText}${contractText}；${pendingCount} 个依赖待处理`
-    : `能力包已安装${syncText}${contractText}`;
+  return `能力包已启用${syncText}${contractText}`;
 }
 
 function extensionIconName(extension: Pick<CapabilityExtensionItem, 'kind'>) {
@@ -845,9 +835,7 @@ function CapabilityBundleCard({
     return Boolean(extension && extension.enabled !== false);
   }).length;
   const dependencyTotal = total + tools.length + plugins.length;
-  const missing = Math.max(0, dependencyTotal - installedCount - registeredDependencyCount);
-  const complete = Boolean(installed) && missing === 0;
-  const partial = Boolean(installed) && missing > 0;
+  const configured = Boolean(installed) && installedCount + registeredDependencyCount >= dependencyTotal;
   const drawerId = `capability-bundle-drawer-${bundleSlug(bundle)}`;
   return (
     <article className={expanded ? 'capability-bundle-card is-expanded' : 'capability-bundle-card'}>
@@ -859,7 +847,7 @@ function CapabilityBundleCard({
         </div>
       </div>
       <div className="capability-bundle-strip">
-        <CapabilityStatePill tone={complete ? 'green' : 'warn'}>{complete ? '已启用' : partial ? '部分可用' : `缺 ${missing} 项`}</CapabilityStatePill>
+        <CapabilityStatePill tone={configured ? 'green' : 'muted'}>{configured ? '已启用' : '未启用'}</CapabilityStatePill>
         <SourceStatusPill>{total} 技能</SourceStatusPill>
         <SourceStatusPill>{tools.length} 工具</SourceStatusPill>
         <SourceStatusPill>{plugins.length} 插件</SourceStatusPill>
@@ -886,8 +874,8 @@ function CapabilityBundleCard({
           <Icon name="chevron-down" />
           {expanded ? '收起详情' : '展开详情'}
         </button>
-        <Button type="primary" loading={busy} disabled={complete && !busy} onClick={onInstall}>
-          {complete ? '已启用' : busy ? '配置中...' : partial ? '补齐依赖' : '启用能力包'}
+        <Button type="primary" loading={busy} disabled={configured && !busy} onClick={onInstall}>
+          {configured ? '已启用' : busy ? '配置中...' : '启用能力包'}
         </Button>
         {installed ? (
           <CapabilityActionMenu
