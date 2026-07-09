@@ -318,6 +318,8 @@ export class SidecarClient implements AgentRuntimeClient {
       installedTemplateSkill?: SidecarSkill;
       installedSkills?: SidecarSkill[];
       registeredExtensions?: SidecarExtension[];
+      skills?: SidecarSkill[];
+      extensions?: SidecarExtension[];
       skipped?: SidecarBundleDependencyResult[];
       missing?: SidecarBundleDependencyResult[];
       failed?: SidecarBundleDependencyResult[];

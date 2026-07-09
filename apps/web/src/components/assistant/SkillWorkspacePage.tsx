@@ -315,7 +315,7 @@ function compactDescription(text: string, maxLength = 30) {
 
 function bundlePendingDependencyCount(result: Awaited<ReturnType<typeof installAgentBundle>>) {
   const skippedPending = (result.skipped ?? [])
-    .filter((item) => item.status !== 'already-installed' && item.status !== 'already-registered')
+    .filter((item) => item.status !== 'already-installed' && item.status !== 'already-registered' && item.status !== 'not-implemented')
     .length;
   return skippedPending + (result.missing?.length ?? 0) + (result.failed?.length ?? 0);
 }
@@ -324,14 +324,16 @@ function bundleInstallMessage(result: Awaited<ReturnType<typeof installAgentBund
   const skillCount = result.installedSkills?.length ?? 0;
   const extensionCount = result.registeredExtensions?.length ?? 0;
   const pendingCount = bundlePendingDependencyCount(result);
+  const contractOnlyCount = (result.skipped ?? []).filter((item) => item.status === 'not-implemented').length;
   const syncedParts = [
     skillCount ? `${skillCount} 个技能` : '',
     extensionCount ? `${extensionCount} 个扩展` : '',
   ].filter(Boolean);
   const syncText = syncedParts.length ? `，已同步 ${syncedParts.join('、')}` : '';
+  const contractText = contractOnlyCount ? `；${contractOnlyCount} 个扩展为预留接口` : '';
   return pendingCount
-    ? `能力包已安装${syncText}；${pendingCount} 个依赖待处理`
-    : `能力包已安装${syncText}`;
+    ? `能力包已安装${syncText}${contractText}；${pendingCount} 个依赖待处理`
+    : `能力包已安装${syncText}${contractText}`;
 }
 
 function extensionIconName(extension: Pick<CapabilityExtensionItem, 'kind'>) {
@@ -835,8 +837,13 @@ function CapabilityBundleCard({
   const skills = bundleSkillSlugs(bundle);
   const tools = bundleTools(bundle);
   const plugins = bundlePlugins(bundle);
-  const registeredDependencyCount = tools.filter((slug) => registeredByKey.has(`tool:${slug}`)).length
-    + plugins.filter((slug) => registeredByKey.has(`plugin:${slug}`)).length;
+  const registeredDependencyCount = tools.filter((slug) => {
+    const extension = registeredByKey.get(`tool:${slug}`);
+    return Boolean(extension && extension.enabled !== false);
+  }).length + plugins.filter((slug) => {
+    const extension = registeredByKey.get(`plugin:${slug}`);
+    return Boolean(extension && extension.enabled !== false);
+  }).length;
   const dependencyTotal = total + tools.length + plugins.length;
   const missing = Math.max(0, dependencyTotal - installedCount - registeredDependencyCount);
   const complete = Boolean(installed) && missing === 0;
@@ -1562,6 +1569,7 @@ export function SkillWorkspacePage({ activeAgentId, activeSection }: { activeAge
       const result = await installAgentBundle(activeAgentId, bundle.slug);
       setInstalledBundles((items) => result.bundles ?? upsertByKey(items, result.installed, (item) => item.slug));
       setInstalled((items) => {
+        if (result.skills) return result.skills;
         let nextItems = upsertByKey(
           items,
           result.installedTemplateSkill ?? result.installedSkill,
@@ -1570,7 +1578,7 @@ export function SkillWorkspacePage({ activeAgentId, activeSection }: { activeAge
         nextItems = upsertManyByKey(nextItems, result.installedSkills, (skill) => skill.slug);
         return nextItems;
       });
-      setRegisteredExtensions((items) => upsertManyByKey(items, result.registeredExtensions, extensionKey));
+      setRegisteredExtensions((items) => result.extensions ?? upsertManyByKey(items, result.registeredExtensions, extensionKey));
       toast.warning(bundleInstallMessage(result));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '安装能力包失败');

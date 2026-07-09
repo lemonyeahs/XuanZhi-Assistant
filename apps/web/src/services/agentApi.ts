@@ -317,6 +317,8 @@ export function installAgentBundle(agentId: string, slug: string) {
     installedTemplateSkill?: InstalledAgentSkill;
     installedSkills?: InstalledAgentSkill[];
     registeredExtensions?: RegisteredAgentExtension[];
+    skills?: InstalledAgentSkill[];
+    extensions?: RegisteredAgentExtension[];
     skipped?: BundleDependencyResult[];
     missing?: BundleDependencyResult[];
     failed?: BundleDependencyResult[];

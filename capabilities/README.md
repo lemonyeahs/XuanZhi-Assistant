@@ -236,9 +236,9 @@ Bundle 的 `dependencies` 必须引用真实存在的 slug。不要把 bundle �
 
 - 写入当前 Agent 的 `config/bundles.json`，安装一个 `bundle-<slug>` 模板 Skill。
 - 对 `dependencies.skills`、`dependencies.tools`、`dependencies.plugins` 中的每一项调用能力中心安装接口。
-- 缺失的 Skill 会写入当前 Agent 的 `/workspace/skills/<slug>/SKILL.md` 和 `/workspace/config/skills.json`；已停用的 Skill 会保持停用，并作为 `disabled` 待处理项返回，不会被能力包自动重新启用。
+- 缺失或已停用的 Skill 会写入当前 Agent 的 `/workspace/skills/<slug>/SKILL.md` 和 `/workspace/config/skills.json`，并恢复为启用状态。
 - Tool/Plugin 会写入当前 Agent 的 `config/extensions.json`；已停用的扩展会被重新注册为启用状态。
-- 已安装且启用、已注册且启用的依赖会跳过，不视为错误；已停用的 Skill 需要用户显式重新启用。
+- 已安装且启用、已注册且启用的依赖会跳过，不视为错误。
 - 不存在或同步失败的依赖会返回为待处理结果，由前端提示用户；sidecar 不做自动回滚。
 
 因此，新增 Bundle 时要把 `dependencies` 写准。能力包会把声明的 Tool/Plugin 注册到当前 Agent，但注册不等于真实执行时可以绕过权限；Tool/Plugin 的 `permissions`、`confirmation` 和 `runtime.implemented` 仍然决定运行时能否调用、是否需要用户确认、以及执行器是否真实可用。
@@ -265,7 +265,7 @@ apps/web/src/components/assistant/SkillWorkspacePage.tsx
 - Tool/Plugin：当前 Agent 未注册。
 - Bundle：当前 Agent 未安装该能力包模板。
 
-安装 Bundle 后，前端会把 sidecar 返回的 `installedSkills` 和 `registeredExtensions` 合并进当前页状态；如果有 `missing` 或 `failed` 依赖，会提示“依赖待处理”。
+安装 Bundle 后，前端优先使用 sidecar 返回的完整 `skills`、`extensions` 和 `bundles` 最终状态刷新页面；如果 sidecar 只返回增量，则合并 `installedSkills` 和 `registeredExtensions`。只有 `missing` 或 `failed` 依赖会提示“依赖待处理”；`runtime.implemented=false` 的扩展属于已注册的预留接口，不阻塞能力包完成状态。
 
 ## 移除与卸载
 

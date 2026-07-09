@@ -664,7 +664,7 @@ function bundleSkillMarkdown(bundle) {
     '## 边界',
     '',
     '- 能力包是任务模板，不是子 Agent。',
-    '- 能力包安装会通过能力中心安装接口同步缺失依赖；已被用户停用的依赖会保持停用，并作为待处理项提示。',
+    '- 能力包安装会通过能力中心安装接口同步并启用声明依赖；如果用户点击“补齐依赖”，缺失或停用的依赖会被重新安装到当前 Agent 的活动能力集合。',
     '- 工具和插件被注册后不代表可以绕过执行边界；真实调用前仍必须以 Registered Tools and Plugins 中的 runtime.implemented、permissions 和 confirmation 为准。',
     '- 涉及发送、写入、同步、外部网络或敏感信息时，必须先让用户确认。',
     '',
@@ -709,12 +709,9 @@ async function syncBundleDependencies(bundle) {
       continue;
     }
     const installedSkill = installedSkillsBySlug.get(slug);
-    if (installedSkill && installedSkill.enabled !== false) {
+    const activeSkillFile = join(activeSkillDir(slug), 'SKILL.md');
+    if (installedSkill && installedSkill.enabled !== false && await pathExists(activeSkillFile)) {
       skipped.push(dependencyRecord('skill', slug, 'already-installed'));
-      continue;
-    }
-    if (installedSkill && installedSkill.enabled === false) {
-      skipped.push(dependencyRecord('skill', slug, 'disabled', installedSkill, 'Skill is installed but disabled by the user; do not re-enable it automatically'));
       continue;
     }
     try {
@@ -785,9 +782,15 @@ async function syncBundleDependencies(bundle) {
     }
   }
 
+  const finalSkillIndex = await readSkillIndex();
+  await reconcileSkillFiles(finalSkillIndex);
+  const finalExtensionIndex = await readExtensionIndex();
+
   return {
     installedSkills,
     registeredExtensions,
+    skills: finalSkillIndex.installed,
+    extensions: finalExtensionIndex.extensions,
     skipped,
     missing,
     failed,
