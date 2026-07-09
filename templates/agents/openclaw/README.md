@@ -20,10 +20,18 @@ templates/agents/openclaw/
   /app/sidecar/main.mjs
   /app/start.sh
   /app/agent.json
+  /app/capabilities
 
 /workspace
   用户或 Agent 实例的持久化工作区，由 Docker volume 挂载
 ```
+
+容器内使用两个非 root 运行身份：
+
+- OpenClaw Gateway 以 `node` 用户运行，只读取当前 Agent 的 `/workspace`。
+- sidecar 以 `sidecar` 用户运行，负责读取 `/app/capabilities` 目录并通过受控安装接口写入 `/workspace/skills`。
+
+`/app/capabilities` 是能力仓库源，只对 `sidecar` 用户可读；OpenClaw runtime 不应直接读取未安装 Skill 正文。对 Agent 来说，可加载 Skill 的唯一来源是 `/workspace/skills` 中已安装且已启用的内容。
 
 OpenClaw Gateway 只在容器内部监听 `127.0.0.1:18789`。平台 API 不直接连接 Gateway，而是访问 sidecar：
 

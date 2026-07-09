@@ -167,6 +167,7 @@ export type SidecarBundle = {
 export type SidecarBundleDependencyStatus =
   | 'already-installed'
   | 'already-registered'
+  | 'disabled'
   | 'missing'
   | 'not-implemented'
   | 'requires-confirmation'

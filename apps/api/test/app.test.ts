@@ -2666,7 +2666,7 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     expect(gateway.calls.some((call) => call.method.startsWith('skills.'))).toBe(false);
   });
 
-  it('serves parsed built-in skill details without exposing raw skill markdown', async () => {
+  it('serves built-in skill detail previews without exposing full instructions', async () => {
     const userA = await login(app, 'alice');
     const response = await app.inject({
       method: 'GET',
@@ -2678,12 +2678,12 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     expect(response.json()).toMatchObject({
       slug: 'email-drafting-assistant',
       source: 'builtin',
-      markdownOverview: expect.any(String),
-      markdownSections: expect.arrayContaining([
-        expect.objectContaining({ title: expect.any(String), content: expect.any(String) }),
-      ]),
+      name: expect.any(String),
+      summary: expect.any(String),
     });
     expect(response.json()).not.toHaveProperty('skillMarkdown');
+    expect(response.json()).not.toHaveProperty('markdownOverview');
+    expect(response.json()).not.toHaveProperty('markdownSections');
     expect(gateway.calls.some((call) => call.method.startsWith('skills.'))).toBe(false);
   });
 

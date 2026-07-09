@@ -6,54 +6,9 @@ import { requireUserAuth } from '../http/taskGuards.js';
 import { SidecarClient } from '../runtime/sidecarClient.js';
 import { getSkillCatalogItem, listSkillCatalog, type SkillCatalogItem } from '../skills/skillCatalog.js';
 
-function parseSkillMarkdown(skillMarkdown: string) {
-  const lines = skillMarkdown.replace(/\r\n/g, '\n').split('\n');
-  const sections: Array<{ title: string; content: string }> = [];
-  let current: { title: string; lines: string[] } | null = null;
-  const intro: string[] = [];
-
-  for (const line of lines) {
-    const heading = line.match(/^##\s+(.+)$/);
-    if (heading) {
-      if (current) {
-        sections.push({ title: current.title, content: current.lines.join('\n').trim() });
-      }
-      current = { title: heading[1].trim(), lines: [] };
-      continue;
-    }
-
-    if (line.startsWith('# ')) {
-      continue;
-    }
-
-    if (current) {
-      current.lines.push(line);
-    } else {
-      intro.push(line);
-    }
-  }
-
-  if (current) {
-    sections.push({ title: current.title, content: current.lines.join('\n').trim() });
-  }
-
-  return {
-    overview: intro.join('\n').trim(),
-    sections: sections.filter((section) => section.content),
-  };
-}
-
-function publicSkill(skill: SkillCatalogItem, options: { includeDetails?: boolean } = {}) {
+function publicSkill(skill: SkillCatalogItem) {
   const { skillMarkdown: _skillMarkdown, ...metadata } = skill;
-  if (!options.includeDetails) {
-    return metadata;
-  }
-  const markdown = parseSkillMarkdown(skill.skillMarkdown);
-  return {
-    ...metadata,
-    markdownOverview: markdown.overview,
-    markdownSections: markdown.sections,
-  };
+  return metadata;
 }
 
 function assertAgentAccess(agent: Agent | undefined, userId: string, isAdmin: boolean) {
@@ -117,7 +72,7 @@ export function registerSkillRoutes(app: FastifyInstance, dependencies: AppDepen
     if (!skill) {
       return reply.status(404).send({ message: '技能不存在' });
     }
-    return publicSkill(skill, { includeDetails: true });
+    return publicSkill(skill);
   });
 
   app.get('/api/agents/:agentId/skills', async (request, reply) => {

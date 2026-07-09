@@ -11,8 +11,6 @@ export type SkillCatalogItem = {
   tags: string[];
   riskLevel: 'low' | 'medium' | 'high';
   allowedRoles: Array<'user' | 'admin'>;
-  markdownOverview?: string;
-  markdownSections?: Array<{ title: string; content: string }>;
 };
 
 export type InstalledAgentSkill = {
@@ -49,7 +47,6 @@ export type CapabilityExtensionItem = {
     implemented?: boolean;
     entrypoint?: string;
   };
-  sourcePath?: string;
 };
 
 export type RegisteredAgentExtension = CapabilityExtensionItem & {
@@ -75,7 +72,6 @@ export type CapabilityBundleItem = {
   workflow: string[];
   outputs: string[];
   installMode: 'template';
-  sourcePath?: string;
 };
 
 export type InstalledAgentBundle = CapabilityBundleItem & {
@@ -87,6 +83,7 @@ export type InstalledAgentBundle = CapabilityBundleItem & {
 export type BundleDependencyStatus =
   | 'already-installed'
   | 'already-registered'
+  | 'disabled'
   | 'missing'
   | 'not-implemented'
   | 'requires-confirmation'

@@ -9,17 +9,25 @@ WORKDIR /app
 RUN apt-get update \
   && apt-get install -y --no-install-recommends tini \
   && rm -rf /var/lib/apt/lists/* \
-  && mkdir -p /app/sidecar /workspace \
-  && chown -R node:node /app /workspace
+  && groupadd --system xuanzhi \
+  && useradd --system --user-group --groups xuanzhi --home-dir /workspace --shell /usr/sbin/nologin sidecar \
+  && usermod -a -G xuanzhi node \
+  && mkdir -p /app/sidecar /app/capabilities /workspace \
+  && chown -R root:xuanzhi /app /workspace \
+  && chmod 755 /app \
+  && chmod 2775 /workspace
 
-COPY --chown=node:node templates/agents/openclaw/sidecar /app/sidecar
-COPY --chown=node:node templates/agents/openclaw/start.sh /app/start.sh
-COPY --chown=node:node templates/agents/openclaw/agent.json /app/agent.json
-COPY --chown=node:node capabilities /app/capabilities
+COPY --chown=root:xuanzhi templates/agents/openclaw/sidecar /app/sidecar
+COPY --chown=root:xuanzhi templates/agents/openclaw/start.sh /app/start.sh
+COPY --chown=root:xuanzhi templates/agents/openclaw/agent.json /app/agent.json
+COPY --chown=sidecar:sidecar capabilities /app/capabilities
 
-RUN chmod +x /app/start.sh
+RUN chmod +x /app/start.sh \
+  && chmod -R 750 /app/sidecar /app/capabilities \
+  && chmod -R 700 /app/capabilities \
+  && chmod 640 /app/agent.json
 
-USER node
+USER root
 
 ENV HOME=/workspace
 ENV WORKSPACE=/workspace

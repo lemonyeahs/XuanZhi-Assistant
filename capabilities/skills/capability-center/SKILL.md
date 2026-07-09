@@ -34,6 +34,8 @@ POST http://127.0.0.1:8787/agent/extensions/invoke
 
 `kind` 可为 `skill`、`tool`、`plugin` 或 `bundle`。
 
+目录与详情接口只用于查看能力名称、摘要、标签、权限、依赖等元数据。未安装或已卸载的 skill 正文不可通过能力中心读取；只有安装接口把 skill 写入 `/workspace/skills/<slug>/SKILL.md` 后，当前 Agent 才能读取完整说明。
+
 ## 能力包使用规则
 
 遇到用户问题时：
@@ -85,3 +87,4 @@ POST http://127.0.0.1:8787/agent/extensions/invoke
 - 不要声称未实现的工具或插件已经能真实执行。
 - 不要绕过用户确认安装高风险能力。
 - 不要要求用户手动编辑 `/workspace` 文件来完成常规安装。
+- 不要尝试读取未安装、已停用或已卸载 skill 的正文；需要使用时先走安装或重新启用流程。

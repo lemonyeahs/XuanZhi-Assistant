@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, sep } from 'node:path';
 
@@ -97,15 +97,38 @@ async function moveDirectory(source, target) {
   return true;
 }
 
+async function chmodTree(path, modes) {
+  try {
+    const info = await stat(path);
+    if (info.isDirectory()) {
+      await chmod(path, modes.dir);
+      const entries = await readdir(path);
+      await Promise.all(entries.map((entry) => chmodTree(join(path, entry), modes)));
+      await chmod(path, modes.dir);
+      return;
+    }
+    await chmod(path, modes.file);
+  } catch {
+    // Permission repair is best-effort. Missing paths are handled by the caller's state reconciliation.
+  }
+}
+
 async function ensureSkillActive(slug) {
-  await moveDirectory(disabledSkillDir(slug), activeSkillDir(slug));
+  const activeDir = activeSkillDir(slug);
+  await moveDirectory(disabledSkillDir(slug), activeDir);
+  await chmodTree(activeDir, { dir: 0o2775, file: 0o664 });
 }
 
 async function ensureSkillInactive(slug) {
   if (systemSkillSlugs.has(slug)) {
     return false;
   }
-  return moveDirectory(activeSkillDir(slug), disabledSkillDir(slug));
+  const target = disabledSkillDir(slug);
+  const moved = await moveDirectory(activeSkillDir(slug), target);
+  if (moved) {
+    await chmodTree(target, { dir: 0o700, file: 0o600 });
+  }
+  return moved;
 }
 
 async function removeSkillFiles(slug) {
@@ -306,6 +329,12 @@ function publicBundleFields(json) {
   };
 }
 
+function publicSkillFields(json) {
+  return {
+    allowedRoles: Array.isArray(json.allowedRoles) ? json.allowedRoles.map(String).filter(Boolean) : undefined,
+  };
+}
+
 async function scanCapabilityFolder(kind, folderName, manifestName) {
   const root = resolve(capabilityRoot, folderName);
   let entries = [];
@@ -341,7 +370,7 @@ async function scanCapabilityFolder(kind, folderName, manifestName) {
       tags: Array.isArray(json.tags) ? json.tags : [],
       entry: json.entry,
       sourcePath: dir,
-      ...(kind === 'skill' ? { skillMarkdown: markdown } : kind === 'bundle' ? publicBundleFields(json) : publicExtensionFields(json)),
+      ...(kind === 'skill' ? publicSkillFields(json) : kind === 'bundle' ? publicBundleFields(json) : publicExtensionFields(json)),
     });
   }
   return items;
@@ -375,9 +404,25 @@ async function listCapabilityCenter(query = '') {
     .map(stripCapabilityInstallPayload);
 }
 
-function stripCapabilityInstallPayload(item) {
-  const { skillMarkdown, ...publicItem } = item;
+function publicCapabilityPreview(item) {
+  const { skillMarkdown: _skillMarkdown, sourcePath: _sourcePath, ...publicItem } = item;
   return publicItem;
+}
+
+const stripCapabilityInstallPayload = publicCapabilityPreview;
+
+async function readCapabilitySkillMarkdown(item) {
+  const sourcePath = String(item?.sourcePath || '').trim();
+  const root = resolve(capabilityRoot, 'skills');
+  const skillDir = resolve(sourcePath);
+  if (!sourcePath || (skillDir !== root && !skillDir.startsWith(`${root}${sep}`))) {
+    throw new Error(`Invalid skill source path: ${item?.slug || ''}`);
+  }
+  const markdown = await readFileIfExists(join(skillDir, 'SKILL.md'));
+  if (!markdown.trim()) {
+    throw new Error(`Skill has no SKILL.md content: ${item.slug}`);
+  }
+  return markdown;
 }
 
 async function getCapabilityCenterItem(kind, slug) {
@@ -400,9 +445,7 @@ async function installCapabilityCenterItem(body) {
     throw new Error(`Capability not found: ${kind}:${slug}`);
   }
   if (kind === 'skill') {
-    if (!item.skillMarkdown?.trim()) {
-      throw new Error(`Skill has no SKILL.md content: ${slug}`);
-    }
+    const skillMarkdown = await readCapabilitySkillMarkdown(item);
     return {
       ok: true,
       kind,
@@ -412,7 +455,7 @@ async function installCapabilityCenterItem(body) {
         version: item.version,
         category: item.category,
         summary: item.summary,
-        skillMarkdown: item.skillMarkdown,
+        skillMarkdown,
       }),
     };
   }
@@ -621,7 +664,7 @@ function bundleSkillMarkdown(bundle) {
     '## 边界',
     '',
     '- 能力包是任务模板，不是子 Agent。',
-    '- 能力包安装会通过能力中心安装接口同步依赖技能、工具和插件，并重新启用已停用的依赖能力。',
+    '- 能力包安装会通过能力中心安装接口同步缺失依赖；已被用户停用的依赖会保持停用，并作为待处理项提示。',
     '- 工具和插件被注册后不代表可以绕过执行边界；真实调用前仍必须以 Registered Tools and Plugins 中的 runtime.implemented、permissions 和 confirmation 为准。',
     '- 涉及发送、写入、同步、外部网络或敏感信息时，必须先让用户确认。',
     '',
@@ -668,6 +711,10 @@ async function syncBundleDependencies(bundle) {
     const installedSkill = installedSkillsBySlug.get(slug);
     if (installedSkill && installedSkill.enabled !== false) {
       skipped.push(dependencyRecord('skill', slug, 'already-installed'));
+      continue;
+    }
+    if (installedSkill && installedSkill.enabled === false) {
+      skipped.push(dependencyRecord('skill', slug, 'disabled', installedSkill, 'Skill is installed but disabled by the user; do not re-enable it automatically'));
       continue;
     }
     try {
@@ -995,6 +1042,7 @@ async function installSkill(body) {
   const basePath = `skills/${skill.slug}`;
   await writeWorkspaceFile(`${basePath}/SKILL.md`, skillMarkdown.endsWith('\n') ? skillMarkdown : `${skillMarkdown}\n`);
   await writeWorkspaceFile(`${basePath}/skill.json`, JSON.stringify(skill, null, 2));
+  await chmodTree(activeSkillDir(skill.slug), { dir: 0o2775, file: 0o664 });
 
   const index = await readSkillIndex();
   const installed = [
@@ -1070,6 +1118,7 @@ async function installedSkillsContext() {
     '## Installed Skills',
     '',
     'The following reviewed skills are installed in this isolated workspace. Use them when the user request matches their description.',
+    'Only enabled skills under /workspace/skills are usable. Disabled or uninstalled skills are not part of the active workspace context and must not be used.',
     '',
     ...enabled.map((skill) => [
       `### ${skill.name} (${skill.slug})`,
@@ -1157,8 +1206,9 @@ async function capabilityCenterContext() {
   return [
     '## Capability Center',
     '',
-    `The container has a local capability catalog at ${capabilityRoot}. The system skill /workspace/skills/capability-center/SKILL.md defines how to search, recommend, install, register, confirm permissions, and report capability status.`,
-    'When the user asks about 能力中心, installing skills, adding tools, configuring plugins, or finding a capability, use the 能力中心 skill before acting.',
+    'The sidecar exposes a capability catalog preview at GET http://127.0.0.1:8787/agent/capabilities and installs selected capabilities with POST http://127.0.0.1:8787/agent/capabilities/install.',
+    'Catalog previews contain only names, short descriptions, tags, permissions, and dependency metadata. Full skill instructions become available only after installation, when the sidecar writes them into /workspace/skills/<slug>/SKILL.md.',
+    'When the user asks about 能力中心, installing skills, adding tools, configuring plugins, or finding a capability, use the 能力中心 skill and sidecar endpoints before acting.',
     '',
     'Catalog preview:',
     '',
@@ -2683,7 +2733,6 @@ async function handle(req, res) {
       sendJson(res, 200, {
         ok: true,
         workspace,
-        capabilityRoot,
         capabilities,
         bins: [...new Set(capabilities.map((item) => item.kind))],
       });

@@ -277,22 +277,6 @@ function bundleWorkflowText(bundle: DisplayBundle) {
   return bundle.description;
 }
 
-function renderSkillText(content: string) {
-  return content
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      if (line.startsWith('- ')) {
-        return <li key={line}>{line.slice(2)}</li>;
-      }
-      if (/^\d+\.\s/.test(line)) {
-        return <li key={line}>{line.replace(/^\d+\.\s/, '')}</li>;
-      }
-      return <p key={line}>{line}</p>;
-    });
-}
-
 function DetailSection({ children, title }: { children: ReactNode; title: string }) {
   return (
     <section className="skill-floating-section">
@@ -525,7 +509,11 @@ function SkillDetailOverlay({
   const enabled = installed?.enabled !== false;
   const busy = busySlug === detail.slug;
   const installing = busy && action === 'install';
-  const installedPath = `/workspace/skills/${detail.slug}/SKILL.md`;
+  const installedPath = enabled
+    ? `/workspace/skills/${detail.slug}/SKILL.md`
+    : installed
+      ? `/workspace/.xuanzhi/disabled-skills/${detail.slug}/SKILL.md`
+      : `/workspace/skills/${detail.slug}/SKILL.md`;
 
   return (
     <div className="skill-floating-backdrop" role="presentation" onMouseDown={onClose}>
@@ -563,7 +551,7 @@ function SkillDetailOverlay({
 
         <div className="skill-floating-title">
           <h2>{detail.name} <span>Skill</span></h2>
-          <p>{detail.markdownOverview || detail.description || detail.summary}</p>
+          <p>{detail.description || detail.summary}</p>
         </div>
 
         <div className="skill-floating-meta">
@@ -591,12 +579,6 @@ function SkillDetailOverlay({
           <DetailSection title="能力说明">
             <p>{detail.description}</p>
           </DetailSection>
-
-          {detail.markdownSections?.slice(0, 4).map((section) => (
-            <DetailSection key={section.title} title={section.title}>
-              {renderSkillText(section.content)}
-            </DetailSection>
-          ))}
 
           <DetailSection title="依赖工具">
             <div className="skill-chip-row">
@@ -627,7 +609,7 @@ function SkillDetailOverlay({
 
           <DetailSection title="安装位置">
             <code className="skill-path">{installedPath}</code>
-            <p className="skill-muted">写入当前 Agent 容器后，下一轮对话会自动读取已启用技能。</p>
+            <p className="skill-muted">安装并启用后，下一轮对话才会读取完整技能说明；停用后会移出可用技能目录。</p>
           </DetailSection>
 
           <DetailSection title="标签">
@@ -649,9 +631,6 @@ function SkillDetailOverlay({
             </Button>
           ) : <span />}
           <div>
-            <Button type="default" onClick={() => toast.warning('SKILL.md 预览会在文件扫描版技能商店中展开')}>
-              预览 SKILL.md
-            </Button>
             {installed ? (
               <Button
                 type="primary"
@@ -790,7 +769,6 @@ function ExtensionDetailOverlay({
 
           <DetailSection title="注册位置">
             <code className="skill-path">/workspace/config/extensions.json</code>
-            {detail.sourcePath ? <p className="skill-muted">{detail.sourcePath}</p> : null}
           </DetailSection>
 
           <DetailSection title="标签">
@@ -914,15 +892,37 @@ function CapabilityBundleCard({
       </div>
       <div className="capability-bundle-drawer" id={drawerId} aria-hidden={!expanded}>
         <div className="capability-bundle-detail">
-          <section className="capability-bundle-detail-copy">
-            <strong>任务模板说明</strong>
-            <p>{bundle.description}</p>
-            {'useWhen' in bundle && bundle.useWhen.length ? <p>{bundle.useWhen.join('；')}</p> : null}
-            <p>{bundleWorkflowText(bundle)}</p>
+          <section className="capability-bundle-narrative">
+            <div className="capability-bundle-detail-kicker">描述与建议</div>
+            <section className="capability-bundle-copy-block">
+              <strong>任务模板说明</strong>
+              <p>{bundle.description || bundle.summary}</p>
+            </section>
+            {'useWhen' in bundle && bundle.useWhen.length ? (
+              <section className="capability-bundle-copy-block">
+                <strong>建议使用场景</strong>
+                <ul>
+                  {bundle.useWhen.map((item) => <li key={item}>{item}</li>)}
+                </ul>
+              </section>
+            ) : null}
+            <section className="capability-bundle-copy-block">
+              <strong>执行建议</strong>
+              <p>{bundleWorkflowText(bundle)}</p>
+            </section>
+            {'outputs' in bundle && bundle.outputs.length ? (
+              <section className="capability-bundle-copy-block">
+                <strong>输出要求</strong>
+                <ul>
+                  {bundle.outputs.map((item) => <li key={item}>{item}</li>)}
+                </ul>
+              </section>
+            ) : null}
           </section>
-          <div className="capability-bundle-resource-panel">
+          <section className="capability-bundle-config">
+            <div className="capability-bundle-detail-kicker">配置明细</div>
             <section className="capability-bundle-detail-group">
-              <strong>技能</strong>
+              <strong>技能 <span>{skills.length}</span></strong>
               <div>
               {skills.map((slug) => {
                 const skill = catalogBySlug.get(slug);
@@ -936,7 +936,7 @@ function CapabilityBundleCard({
               </div>
             </section>
             <section className="capability-bundle-detail-group">
-              <strong>工具</strong>
+              <strong>工具 <span>{tools.length}</span></strong>
               <div>
                 {tools.map((tool) => (
                   <span key={tool}>
@@ -947,7 +947,7 @@ function CapabilityBundleCard({
               </div>
             </section>
             <section className="capability-bundle-detail-group">
-              <strong>插件</strong>
+              <strong>插件 <span>{plugins.length}</span></strong>
               <div>
                 {plugins.length ? plugins.map((plugin) => (
                   <span key={plugin}>
@@ -962,7 +962,7 @@ function CapabilityBundleCard({
                 )}
               </div>
             </section>
-          </div>
+          </section>
         </div>
       </div>
     </article>
