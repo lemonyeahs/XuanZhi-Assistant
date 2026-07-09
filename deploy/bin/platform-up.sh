@@ -25,7 +25,14 @@ EOF
 done
 
 print_header "Starting platform"
-compose up -d "${BUILD_FLAG[@]}" "${PULL_FLAG[@]}"
+UP_ARGS=(up -d)
+if [[ ${#BUILD_FLAG[@]} -gt 0 ]]; then
+  UP_ARGS+=("${BUILD_FLAG[@]}")
+fi
+if [[ ${#PULL_FLAG[@]} -gt 0 ]]; then
+  UP_ARGS+=("${PULL_FLAG[@]}")
+fi
+compose "${UP_ARGS[@]}"
 
 print_header "Status"
 compose ps
