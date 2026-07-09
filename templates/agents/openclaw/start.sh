@@ -19,6 +19,7 @@ mkdir -p \
   "$WORKSPACE/.openclaw/workspace"
 
 chown -R root:xuanzhi "$WORKSPACE"
+chown -R node:xuanzhi "$WORKSPACE/.openclaw"
 chown -R sidecar:xuanzhi "$WORKSPACE/skills" "$WORKSPACE/config" "$WORKSPACE/.xuanzhi" 2>/dev/null || true
 chmod 2775 "$WORKSPACE"
 find "$WORKSPACE" -type d -exec chmod 2775 {} \;
