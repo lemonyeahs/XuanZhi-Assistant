@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -18,6 +18,7 @@ function makeTask(store: MemoryStore, userId = 'user_admin') {
 
 describe('file asset service', () => {
   let previousFileRoot: string | undefined;
+  let previousDataDir: string | undefined;
   let previousLockStaleMs: string | undefined;
   let tempRoot: string;
   let store: MemoryStore;
@@ -25,6 +26,7 @@ describe('file asset service', () => {
 
   beforeEach(() => {
     previousFileRoot = process.env.XUANZHI_FILE_ROOT;
+    previousDataDir = process.env.XUANZHI_DATA_DIR;
     previousLockStaleMs = process.env.XUANZHI_FILE_INDEX_LOCK_STALE_MS;
     tempRoot = mkdtempSync(join(tmpdir(), 'xuanzhi-files-'));
     process.env.XUANZHI_FILE_ROOT = tempRoot;
@@ -36,9 +38,43 @@ describe('file asset service', () => {
   afterEach(() => {
     if (previousFileRoot === undefined) delete process.env.XUANZHI_FILE_ROOT;
     else process.env.XUANZHI_FILE_ROOT = previousFileRoot;
+    if (previousDataDir === undefined) delete process.env.XUANZHI_DATA_DIR;
+    else process.env.XUANZHI_DATA_DIR = previousDataDir;
     if (previousLockStaleMs === undefined) delete process.env.XUANZHI_FILE_INDEX_LOCK_STALE_MS;
     else process.env.XUANZHI_FILE_INDEX_LOCK_STALE_MS = previousLockStaleMs;
     rmSync(tempRoot, { force: true, recursive: true });
+  });
+
+  it('falls back to XUANZHI_DATA_DIR when XUANZHI_FILE_ROOT is not set', () => {
+    const tempDataDir = mkdtempSync(join(tmpdir(), 'xuanzhi-data-'));
+    delete process.env.XUANZHI_FILE_ROOT;
+    process.env.XUANZHI_DATA_DIR = tempDataDir;
+    try {
+      const dataStore = new MemoryStore();
+      const dataFiles = createFileAssetService(dataStore);
+      const file = dataFiles.createUploadedFile({
+        userId: 'user_admin',
+        name: 'data-root.txt',
+        content: 'ok',
+        encoding: 'text',
+        mimeType: 'text/plain',
+      });
+
+      expect(file?.name).toContain('data-root');
+      expect(existsSync(join(
+        tempDataDir,
+        '.xuanzhi',
+        'workspaces',
+        'xuanzhi-user-user_admin',
+        'xuanzhi',
+        'index',
+        'files.manifest.json',
+      ))).toBe(true);
+      expect(dataFiles.listFiles('user_admin')).toHaveLength(1);
+    } finally {
+      process.env.XUANZHI_FILE_ROOT = tempRoot;
+      rmSync(tempDataDir, { force: true, recursive: true });
+    }
   });
 
   it('records public preview and download as public activity', () => {

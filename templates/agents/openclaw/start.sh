@@ -9,6 +9,13 @@ run_as_sidecar() {
   su -m -s /bin/sh sidecar -c "$*"
 }
 
+fix_openclaw_config_permissions() {
+  if [ -f "$OPENCLAW_CONFIG_PATH" ]; then
+    chown node:xuanzhi "$OPENCLAW_CONFIG_PATH" 2>/dev/null || true
+    chmod 660 "$OPENCLAW_CONFIG_PATH" 2>/dev/null || true
+  fi
+}
+
 mkdir -p \
   "$WORKSPACE/files" \
   "$WORKSPACE/sessions" \
@@ -68,12 +75,12 @@ if [ ! -f "$OPENCLAW_CONFIG_PATH" ]; then
   }
 }
 EOF
-  chown root:xuanzhi "$OPENCLAW_CONFIG_PATH"
-  chmod 664 "$OPENCLAW_CONFIG_PATH"
+  fix_openclaw_config_permissions
 fi
 
 run_as_node "openclaw config set gateway.auth.mode token >/dev/null 2>&1 || true"
 run_as_node "openclaw config set gateway.auth.token '${OPENCLAW_GATEWAY_TOKEN:-xuanzhi-sidecar-dev-token}' >/dev/null 2>&1 || true"
+fix_openclaw_config_permissions
 
 start_gateway() {
   run_as_node "openclaw gateway run \

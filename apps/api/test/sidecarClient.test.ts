@@ -100,4 +100,76 @@ describe('SidecarClient', () => {
     expect(result.content).toContain('partial answer');
     expect(result.content).toContain('已保留');
   });
+
+  it('reads a workspace file through the sidecar file-space endpoint', async () => {
+    globalThis.fetch = vi.fn(async (input, init) => {
+      expect(String(input)).toBe('http://sidecar.local/agent/workspace-files/read');
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual({ path: '/workspace/.openclaw/workspace/report.md' });
+      return new Response(JSON.stringify({
+        ok: true,
+        workspace: '/workspace',
+        file: {
+          path: '/workspace/.openclaw/workspace/report.md',
+          logicalPath: '.openclaw/workspace/report.md',
+          name: 'report.md',
+          contentBase64: Buffer.from('# Report').toString('base64'),
+          encoding: 'base64',
+          sizeBytes: 8,
+        },
+      }), { status: 200 });
+    }) as typeof fetch;
+
+    await expect(new SidecarClient('http://sidecar.local', 1_000).readWorkspaceFile('/workspace/.openclaw/workspace/report.md'))
+      .resolves
+      .toMatchObject({
+        ok: true,
+        file: {
+          logicalPath: '.openclaw/workspace/report.md',
+          name: 'report.md',
+          encoding: 'base64',
+        },
+      });
+  });
+
+  it('lists workspace files through the sidecar file-space endpoint', async () => {
+    globalThis.fetch = vi.fn(async (input, init) => {
+      expect(String(input)).toBe('http://sidecar.local/agent/workspace-files/list');
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        root: '.openclaw/workspace',
+        maxDepth: 4,
+        limit: 200,
+      });
+      return new Response(JSON.stringify({
+        ok: true,
+        workspace: '/workspace',
+        files: [
+          {
+            path: '.openclaw/workspace/report.md',
+            logicalPath: '.openclaw/workspace/report.md',
+            name: 'report.md',
+            sizeBytes: 8,
+            mtimeMs: 123,
+          },
+        ],
+      }), { status: 200 });
+    }) as typeof fetch;
+
+    await expect(new SidecarClient('http://sidecar.local', 1_000).listWorkspaceFiles({
+      root: '.openclaw/workspace',
+      maxDepth: 4,
+      limit: 200,
+    }))
+      .resolves
+      .toMatchObject({
+        ok: true,
+        files: [
+          {
+            logicalPath: '.openclaw/workspace/report.md',
+            name: 'report.md',
+          },
+        ],
+      });
+  });
 });

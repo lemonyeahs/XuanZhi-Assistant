@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { MessagePlanStep, MessageStatus, MessageToolCall, Task } from '@xuanzhi/shared/protocol';
 
 import type { AppConfig } from '../config/env.js';
@@ -8,8 +10,8 @@ import type { HostRuntimeService } from '../services/hostRuntimeService.js';
 import type { SessionService } from '../services/sessionService.js';
 import { getOpenClawClient } from '../agents/openclawClient.js';
 import { runOpenClawSession } from '../agents/agentRunner.js';
-import { SidecarClient } from './sidecarClient.js';
-import type { RuntimeEvent } from './runtimeProtocol.js';
+import { SidecarClient, type SidecarWorkspaceFile, type SidecarWorkspaceFileEntry } from './sidecarClient.js';
+import type { RuntimeEvent, RuntimeToolEvent } from './runtimeProtocol.js';
 import { runtimeEventToToolCall, runtimeToolToPlanStep } from './runtimeProtocol.js';
 import { mergeRuntimeTextDelta } from './textMerge.js';
 
@@ -21,6 +23,41 @@ export type AgentRunInput = {
 };
 
 export type AgentOrchestrator = ReturnType<typeof createAgentOrchestrator>;
+
+type WorkspaceFileImportSignal = {
+  path: string;
+  name?: string;
+  mimeType?: string;
+  source: 'file-event' | 'tool' | 'workspace-scan';
+};
+
+type WorkspaceScanFingerprint = {
+  sizeBytes?: number;
+  mtimeMs?: number;
+};
+
+const WORKSPACE_SCAN_MTIME_SKEW_MS = 5_000;
+
+const IMPORTABLE_WORKSPACE_FILE_EXTENSIONS = new Set([
+  'csv', 'diff', 'doc', 'docx', 'gif', 'html', 'jpeg', 'jpg', 'json', 'jsonl',
+  'md', 'pdf', 'png', 'ppt', 'pptx', 'py', 'sql', 'svg', 'ts', 'tsx', 'txt',
+  'webp', 'xls', 'xlsx', 'zip',
+]);
+
+const INTERNAL_WORKSPACE_FILE_NAMES = new Set([
+  'AGENTS.md',
+  'BOOTSTRAP.md',
+  'HEARTBEAT.md',
+  'IDENTITY.md',
+  'MEMORY.md',
+  'README.md',
+  'SOUL.md',
+  'TOOLS.md',
+  'USER.md',
+  'openclaw-workspace-state.json',
+  'openclaw.json',
+  'xuanzhi-profile.json',
+]);
 
 export function createAgentOrchestrator(input: {
   store: MemoryStore;
@@ -86,8 +123,261 @@ export function createAgentOrchestrator(input: {
     );
   }
 
+  async function shouldRefreshSidecarForFileSpace(agent: NonNullable<ReturnType<typeof resolveAgent>>) {
+    if (!config.features.runtimeContainers || !agent.containerName || agent.gatewayAgentId) {
+      return false;
+    }
+    const sidecarUrl = agent.sidecarUrl?.trim() || agent.sidecarInternalUrl?.trim();
+    if (!sidecarUrl) {
+      return false;
+    }
+    try {
+      const health = await new SidecarClient(sidecarUrl, config.runtime.sidecarRequestTimeoutMs).health(2_000);
+      if (!Array.isArray(health.capabilities)) {
+        return false;
+      }
+      const capabilities = new Set(health.capabilities ?? []);
+      return !capabilities.has('workspace-files.read') || !capabilities.has('workspace-files.list');
+    } catch {
+      return true;
+    }
+  }
+
   function sidecarAgentIdForTask(task: Task, agent: NonNullable<ReturnType<typeof resolveAgent>>) {
     return agent.gatewayAgentId || agent.id;
+  }
+
+  function workspaceFileName(path: string) {
+    return path.replace(/\\/g, '/').split('/').filter(Boolean).at(-1) || 'workspace-file';
+  }
+
+  function normalizeWorkspaceFilePath(path: string) {
+    return path.replace(/\\/g, '/').replace(/^\/workspace\//, '').replace(/^\/+/, '');
+  }
+
+  function workspaceFileSummaryPath(path: string) {
+    return normalizeWorkspaceFilePath(path).replace(/^\.openclaw\/workspace\//, '');
+  }
+
+  function isImportableWorkspacePath(path: string) {
+    const normalized = normalizeWorkspaceFilePath(path);
+    const name = workspaceFileName(normalized);
+    const extension = name.includes('.') ? name.split('.').at(-1)?.toLowerCase() : '';
+    return Boolean(
+      normalized
+      && !normalized.includes('..')
+      && !normalized.endsWith('/')
+      && !INTERNAL_WORKSPACE_FILE_NAMES.has(name)
+      && extension
+      && IMPORTABLE_WORKSPACE_FILE_EXTENSIONS.has(extension),
+    );
+  }
+
+  function extractToolPath(args: unknown) {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined;
+    const record = args as Record<string, unknown>;
+    const candidates = [
+      record.path,
+      record.filePath,
+      record.workspacePath,
+      record.outputPath,
+      record.filename,
+      record.fileName,
+      record.name,
+    ];
+    return candidates.find((candidate): candidate is string => (
+      typeof candidate === 'string' && candidate.trim().length > 0
+    ))?.trim();
+  }
+
+  function isWorkspaceWriteTool(tool: RuntimeToolEvent) {
+    const name = tool.name.toLowerCase();
+    if (/(^|[_.:\s-])(write|create|save|export)([_.:\s-]|$)/.test(name)) return true;
+    const args = tool.arguments && typeof tool.arguments === 'object' && !Array.isArray(tool.arguments)
+      ? tool.arguments as Record<string, unknown>
+      : undefined;
+    if (typeof args?.content === 'string' || args?.content instanceof Uint8Array) return true;
+    return /successfully wrote|written|saved|created/i.test(tool.result ?? '');
+  }
+
+  function workspaceFilePathFromTool(tool: RuntimeToolEvent) {
+    if (tool.status !== 'done' || tool.isError || !isWorkspaceWriteTool(tool)) return undefined;
+    const path = extractToolPath(tool.arguments);
+    return path && isImportableWorkspacePath(path) ? path : undefined;
+  }
+
+  function withRememberedWorkspaceToolPath(tool: RuntimeToolEvent, pathsByToolId: Map<string, string>): RuntimeToolEvent {
+    const toolId = tool.id || `tool-${tool.name}`;
+    const currentPath = extractToolPath(tool.arguments);
+    if (currentPath && isImportableWorkspacePath(currentPath) && isWorkspaceWriteTool(tool)) {
+      pathsByToolId.set(toolId, currentPath);
+    }
+    if (tool.status !== 'done' || currentPath || !pathsByToolId.has(toolId)) {
+      return tool;
+    }
+    return {
+      ...tool,
+      name: isWorkspaceWriteTool(tool) ? tool.name : 'write',
+      arguments: {
+        ...(tool.arguments && typeof tool.arguments === 'object' && !Array.isArray(tool.arguments) ? tool.arguments : {}),
+        path: pathsByToolId.get(toolId),
+      },
+    };
+  }
+
+  function sidecarWorkspaceFileContent(file: SidecarWorkspaceFile) {
+    if (file.contentBase64) {
+      return Buffer.from(file.contentBase64, 'base64');
+    }
+    return file.content ?? '';
+  }
+
+  function workspaceFileContentHash(content: Buffer | string) {
+    const buffer = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+    return createHash('sha256').update(buffer).digest('hex');
+  }
+
+  function previousWorkspaceFileVersion(task: Task, logicalPath: string) {
+    if (!fileService) return undefined;
+    const existingFiles = fileService.listFiles(task.userId, { includeAllVersions: true });
+    return existingFiles.find((file) => file.summary === `OpenClaw workspace 文件: ${logicalPath}`);
+  }
+
+  function workspaceFileAlreadyImported(task: Task, logicalPath: string, content: Buffer | string) {
+    if (!fileService) return false;
+    const hash = workspaceFileContentHash(content);
+    return fileService
+      .listFiles(task.userId, { includeAllVersions: true })
+      .some((file) => (
+        file.summary === `OpenClaw workspace 文件: ${logicalPath}`
+        && file.contentHash === hash
+      ));
+  }
+
+  async function importSidecarWorkspaceFile(input: {
+    task: Task;
+    messageId: string;
+    client: SidecarClient;
+    signal: WorkspaceFileImportSignal;
+  }) {
+    if (!fileService || !isImportableWorkspacePath(input.signal.path)) return;
+
+    try {
+      const response = await input.client.readWorkspaceFile(input.signal.path);
+      const workspaceFile = response.file;
+      const logicalPath = workspaceFileSummaryPath(workspaceFile.logicalPath || input.signal.path);
+      if (!isImportableWorkspacePath(logicalPath)) return;
+
+      const fileName = input.signal.name || workspaceFile.name || workspaceFileName(logicalPath);
+      const content = sidecarWorkspaceFileContent(workspaceFile);
+      if (workspaceFileAlreadyImported(input.task, logicalPath, content)) return;
+      const previousVersion = previousWorkspaceFileVersion(input.task, logicalPath);
+      const file = fileService.createFileFromArtifact({
+        task: input.task,
+        messageId: input.messageId,
+        parentFileId: previousVersion?.id,
+        title: fileName,
+        fileName,
+        content,
+        mimeType: input.signal.mimeType || workspaceFile.mimeType,
+        source: 'workspace_imported',
+        summary: `OpenClaw workspace 文件: ${logicalPath}`,
+      });
+      stream.broadcast(input.task.id, { type: 'file.asset.created', data: file });
+      publishEvent(input.task, {
+        type: 'runtime.file.imported',
+        title: file.title,
+        status: 'success',
+        message: logicalPath,
+        payload: {
+          fileId: file.id,
+          workspacePath: file.workspacePath,
+          source: input.signal.source,
+        },
+      });
+    } catch (error) {
+      console.warn('[AgentOrchestrator] workspace file import skipped:', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function importScannedWorkspaceFiles(input: {
+    task: Task;
+    messageId: string;
+    client: SidecarClient;
+    scheduledImports: Map<string, WorkspaceFileImportSignal>;
+    baseline?: Map<string, WorkspaceScanFingerprint>;
+    startedAtMs: number;
+  }) {
+    if (!fileService) return;
+    try {
+      const response = await input.client.listWorkspaceFiles({
+        root: '.openclaw/workspace',
+        maxDepth: 4,
+        limit: 200,
+      });
+      for (const entry of response.files ?? []) {
+        const signal = workspaceImportSignalFromEntry(entry);
+        if (!signal) continue;
+        const dedupeKey = workspaceFileSummaryPath(signal.path);
+        if (input.scheduledImports.has(dedupeKey)) continue;
+        const baseline = input.baseline?.get(dedupeKey);
+        if (baseline) {
+          if (!workspaceFileEntryChanged(entry, baseline)) continue;
+        } else if (!workspaceFileEntryUpdatedAfter(entry, input.startedAtMs)) {
+          continue;
+        }
+        await importSidecarWorkspaceFile({
+          task: input.task,
+          messageId: input.messageId,
+          client: input.client,
+          signal,
+        });
+      }
+    } catch (error) {
+      console.warn('[AgentOrchestrator] workspace file scan skipped:', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function snapshotScannedWorkspaceFiles(client: SidecarClient) {
+    try {
+      const response = await client.listWorkspaceFiles({
+        root: '.openclaw/workspace',
+        maxDepth: 4,
+        limit: 200,
+      });
+      const snapshot = new Map<string, WorkspaceScanFingerprint>();
+      for (const entry of response.files ?? []) {
+        const signal = workspaceImportSignalFromEntry(entry);
+        if (!signal) continue;
+        snapshot.set(workspaceFileSummaryPath(signal.path), {
+          sizeBytes: entry.sizeBytes,
+          mtimeMs: entry.mtimeMs,
+        });
+      }
+      return snapshot;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function workspaceFileEntryChanged(entry: SidecarWorkspaceFileEntry, baseline: WorkspaceScanFingerprint) {
+    return entry.sizeBytes !== baseline.sizeBytes || entry.mtimeMs !== baseline.mtimeMs;
+  }
+
+  function workspaceFileEntryUpdatedAfter(entry: SidecarWorkspaceFileEntry, startedAtMs: number) {
+    return typeof entry.mtimeMs === 'number' && entry.mtimeMs >= startedAtMs - WORKSPACE_SCAN_MTIME_SKEW_MS;
+  }
+
+  function workspaceImportSignalFromEntry(entry: SidecarWorkspaceFileEntry): WorkspaceFileImportSignal | undefined {
+    const path = entry.logicalPath || entry.path;
+    if (!path || !isImportableWorkspacePath(workspaceFileSummaryPath(path))) {
+      return undefined;
+    }
+    return {
+      path,
+      name: entry.name || workspaceFileName(path),
+      source: 'workspace-scan',
+    };
   }
 
   function sidecarToolCallsToPlanSteps(toolCalls: MessageToolCall[]): MessagePlanStep[] {
@@ -138,6 +428,7 @@ export function createAgentOrchestrator(input: {
     assistantContent: string;
     planSteps: MessagePlanStep[];
     toolCalls: MessageToolCall[];
+    onWorkspaceFile?: (input: WorkspaceFileImportSignal) => void;
   }) {
     const { task, messageId, event } = input;
     let assistantContent = input.assistantContent;
@@ -181,9 +472,22 @@ export function createAgentOrchestrator(input: {
         planSteps,
         toolCalls,
       });
+      const workspacePath = workspaceFilePathFromTool(event);
+      if (workspacePath) {
+        input.onWorkspaceFile?.({
+          path: workspacePath,
+          source: 'tool',
+        });
+      }
     }
 
     if (event.type === 'file.created') {
+      input.onWorkspaceFile?.({
+        path: event.path,
+        name: event.name,
+        mimeType: event.mimeType,
+        source: 'file-event',
+      });
       publishEvent(task, {
         type: 'runtime.file.created',
         title: event.name || event.path,
@@ -271,7 +575,12 @@ export function createAgentOrchestrator(input: {
     messageId: string;
     needsDedicatedContainer: boolean;
   }) {
-    if (!input.needsDedicatedContainer || !hostRuntimeService) {
+    const currentAgent = resolveAgent(input.task);
+    const needsFileSpaceRefresh = currentAgent
+      ? await shouldRefreshSidecarForFileSpace(currentAgent)
+      : false;
+
+    if ((!input.needsDedicatedContainer && !needsFileSpaceRefresh) || !hostRuntimeService) {
       updateAssistantMessage(input.task, input.messageId, {
         status: 'streaming',
         planSteps: [
@@ -298,15 +607,14 @@ export function createAgentOrchestrator(input: {
       payload: { agentId: input.agentId },
     });
 
-    const currentAgent = resolveAgent(input.task);
-    let needsPrepare = !currentAgent?.containerName;
+    let needsPrepare = needsFileSpaceRefresh || !currentAgent?.containerName;
     if (currentAgent?.containerName) {
       const status = await hostRuntimeService.inspectAgentContainer(input.agentId).catch(() => ({
         exists: false,
         running: false,
         containerName: currentAgent.containerName ?? '',
       }));
-      needsPrepare = !status.exists;
+      needsPrepare = needsPrepare || !status.exists;
     }
 
     const prepared = needsPrepare
@@ -462,6 +770,8 @@ export function createAgentOrchestrator(input: {
     let assistantContent = '';
     let planSteps: MessagePlanStep[] = [];
     let toolCalls: MessageToolCall[] = [];
+    const workspaceToolPaths = new Map<string, string>();
+    const workspaceFileImports = new Map<string, WorkspaceFileImportSignal>();
 
     try {
       const readyAgent = await ensureAgentRuntimeReady({
@@ -479,6 +789,22 @@ export function createAgentOrchestrator(input: {
         throw new Error('Agent sidecar URL is not configured');
       }
       const sidecarAgentId = sidecarAgentIdForTask(task, readyAgent);
+      const workspaceScanStartedAtMs = Date.now();
+      const workspaceScanBaseline = await snapshotScannedWorkspaceFiles(client);
+
+      const scheduleWorkspaceFileImport = (signal: WorkspaceFileImportSignal) => {
+        const dedupeKey = workspaceFileSummaryPath(signal.path);
+        if (!isImportableWorkspacePath(dedupeKey)) {
+          return;
+        }
+        const previous = workspaceFileImports.get(dedupeKey);
+        workspaceFileImports.set(dedupeKey, {
+          path: signal.path,
+          name: signal.name || previous?.name,
+          mimeType: signal.mimeType || previous?.mimeType,
+          source: signal.source,
+        });
+      };
 
       void client.status(1_500).then((status) => {
         updateAssistantMessage(task, assistantMessage.id, {
@@ -510,13 +836,17 @@ export function createAgentOrchestrator(input: {
           parentMessageId,
         },
         (event) => {
+          const runtimeEvent = event.type === 'tool'
+            ? withRememberedWorkspaceToolPath(event, workspaceToolPaths)
+            : event;
           const next = applyRuntimeEvent({
             task,
             messageId: assistantMessage.id,
-            event,
+            event: runtimeEvent,
             assistantContent,
             planSteps,
             toolCalls,
+            onWorkspaceFile: scheduleWorkspaceFileImport,
           });
           assistantContent = next.assistantContent;
           planSteps = next.planSteps;
@@ -527,6 +857,20 @@ export function createAgentOrchestrator(input: {
       if (!result.ok) {
         throw new Error('Agent sidecar returned an error');
       }
+      await Promise.allSettled([...workspaceFileImports.values()].map((signal) => importSidecarWorkspaceFile({
+        task,
+        messageId: assistantMessage.id,
+        client,
+        signal,
+      })));
+      await importScannedWorkspaceFiles({
+        task,
+        messageId: assistantMessage.id,
+        client,
+        scheduledImports: workspaceFileImports,
+        baseline: workspaceScanBaseline,
+        startedAtMs: workspaceScanStartedAtMs,
+      });
 
       publishEvent(task, {
         type: 'runtime.sidecar.completed',

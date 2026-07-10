@@ -59,7 +59,10 @@ export function createHostRuntimeService(input: {
     try {
       const health = await client.health(2_000);
       const capabilities = new Set(health.capabilities ?? []);
-      return capabilities.has('capability-center.catalog') && capabilities.has('extensions.invoke');
+      return capabilities.has('capability-center.catalog')
+        && capabilities.has('extensions.invoke')
+        && capabilities.has('workspace-files.read')
+        && capabilities.has('workspace-files.list');
     } catch {
       return false;
     }

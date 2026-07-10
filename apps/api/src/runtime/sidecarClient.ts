@@ -91,6 +91,26 @@ export type SidecarProfileFile = {
   error?: string;
 };
 
+export type SidecarWorkspaceFile = {
+  path: string;
+  logicalPath?: string;
+  name: string;
+  content?: string;
+  contentBase64?: string;
+  encoding?: 'utf8' | 'base64';
+  mimeType?: string;
+  sizeBytes?: number;
+  mtimeMs?: number;
+};
+
+export type SidecarWorkspaceFileEntry = {
+  path: string;
+  logicalPath?: string;
+  name: string;
+  sizeBytes?: number;
+  mtimeMs?: number;
+};
+
 export type SidecarConfigureInput = {
   agentId: string;
   templateId?: string;
@@ -278,6 +298,22 @@ export class SidecarClient implements AgentRuntimeClient {
       'POST',
       '/agent/profile-files/read',
       { names },
+    );
+  }
+
+  async readWorkspaceFile(path: string) {
+    return this.request<{ ok: boolean; workspace?: string; file: SidecarWorkspaceFile }>(
+      'POST',
+      '/agent/workspace-files/read',
+      { path },
+    );
+  }
+
+  async listWorkspaceFiles(input: { root?: string; maxDepth?: number; limit?: number } = {}) {
+    return this.request<{ ok: boolean; workspace?: string; files: SidecarWorkspaceFileEntry[] }>(
+      'POST',
+      '/agent/workspace-files/list',
+      input,
     );
   }
 

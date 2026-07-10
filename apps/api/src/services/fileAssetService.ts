@@ -128,7 +128,8 @@ function nowIso() {
 }
 
 function getFileRoot() {
-  return process.env.XUANZHI_FILE_ROOT?.trim() || join(process.cwd(), '.xuanzhi', 'workspaces');
+  return process.env.XUANZHI_FILE_ROOT?.trim()
+    || join(process.env.XUANZHI_DATA_DIR?.trim() || process.cwd(), '.xuanzhi', 'workspaces');
 }
 
 function sanitizeSegment(value: string) {

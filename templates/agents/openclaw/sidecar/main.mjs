@@ -11,10 +11,11 @@ const gatewayUrl = `ws://${process.env.OPENCLAW_GATEWAY_HOST ?? '127.0.0.1'}:${p
 const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN ?? 'xuanzhi-sidecar-dev-token';
 const capabilityRoot = process.env.XUANZHI_CAPABILITY_ROOT ?? '/app/capabilities';
 const sidecarProtocolVersion = 1;
-const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'extensions.register', 'extensions.unregister', 'extensions.status', 'extensions.invoke', 'bundles.install', 'bundles.uninstall', 'bundles.status', 'capability-center.catalog', 'capability-center.install', 'model.configure'];
+const sidecarCapabilities = ['chat.stream', 'chat.once', 'status', 'health', 'tool-events', 'file-events', 'workspace-files.read', 'workspace-files.list', 'agent.initialize', 'sessions.list', 'sessions.messages', 'skills.install', 'skills.status', 'skills.uninstall', 'extensions.register', 'extensions.unregister', 'extensions.status', 'extensions.invoke', 'bundles.install', 'bundles.uninstall', 'bundles.status', 'capability-center.catalog', 'capability-center.install', 'model.configure'];
 const profileFileNames = ['USER.md', 'AGENTS.md', 'IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'BOOTSTRAP.md'];
 const sessionLedgerWriteQueues = new Map();
 const systemSkillSlugs = new Set(['capability-center']);
+const maxWorkspaceFileReadBytes = 25 * 1024 * 1024;
 
 function sendJson(res, statusCode, body) {
   res.writeHead(statusCode, {
@@ -50,6 +51,130 @@ function workspacePath(name) {
     throw new Error(`Refusing to write outside workspace: ${name}`);
   }
   return target;
+}
+
+function workspaceFileReadCandidates(name) {
+  const raw = String(name || '').replace(/\\/g, '/').trim();
+  if (!raw || raw.includes('..')) {
+    throw new Error(`Invalid workspace file name: ${name}`);
+  }
+
+  const root = resolve(workspace);
+  let relative = raw;
+  if (raw === root || raw === '/workspace') {
+    throw new Error(`Invalid workspace file name: ${name}`);
+  }
+  if (raw.startsWith(`${root}/`)) {
+    relative = raw.slice(root.length).replace(/^\/+/, '');
+  } else if (raw.startsWith('/workspace/')) {
+    relative = raw.slice('/workspace/'.length);
+  } else if (raw.startsWith('/')) {
+    throw new Error(`Refusing to read outside workspace: ${name}`);
+  }
+
+  const relatives = [relative.replace(/^\/+/, '')];
+  if (!relatives[0].startsWith('.openclaw/workspace/')) {
+    relatives.push(`.openclaw/workspace/${relatives[0]}`);
+  }
+
+  const seen = new Set();
+  return relatives
+    .filter(Boolean)
+    .filter((candidate) => !candidate.includes('..'))
+    .filter((candidate) => {
+      if (seen.has(candidate)) return false;
+      seen.add(candidate);
+      return true;
+    })
+    .map((logicalPath) => ({
+      logicalPath,
+      target: workspacePath(logicalPath),
+    }));
+}
+
+async function readWorkspaceAsset(name) {
+  let lastError;
+  for (const candidate of workspaceFileReadCandidates(name)) {
+    try {
+      const info = await stat(candidate.target);
+      if (!info.isFile()) {
+        throw new Error(`Workspace path is not a file: ${candidate.logicalPath}`);
+      }
+      if (info.size > maxWorkspaceFileReadBytes) {
+        throw new Error(`Workspace file is too large: ${candidate.logicalPath}`);
+      }
+      const content = await readFile(candidate.target);
+      return {
+        path: name,
+        logicalPath: candidate.logicalPath,
+        name: candidate.logicalPath.split('/').filter(Boolean).at(-1) || candidate.logicalPath,
+        contentBase64: content.toString('base64'),
+        encoding: 'base64',
+        sizeBytes: info.size,
+        mtimeMs: info.mtimeMs,
+      };
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        throw error;
+      }
+      lastError = error;
+    }
+  }
+  throw lastError || new Error(`Workspace file not found: ${name}`);
+}
+
+async function listWorkspaceAssets(input = {}) {
+  const root = typeof input.root === 'string' && input.root.trim()
+    ? input.root.trim()
+    : '.openclaw/workspace';
+  const maxDepth = Math.max(0, Math.min(Number(input.maxDepth ?? 4), 8));
+  const limit = Math.max(1, Math.min(Number(input.limit ?? 200), 1000));
+  const files = [];
+  const stack = [{ logicalPath: normalizeWorkspaceListRoot(root), depth: 0 }];
+
+  while (stack.length && files.length < limit) {
+    const current = stack.pop();
+    if (!current) break;
+    let entries;
+    try {
+      entries = await readdir(workspacePath(current.logicalPath), { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      throw error;
+    }
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+    for (const entry of entries) {
+      if (files.length >= limit) break;
+      if (entry.name.startsWith('.')) continue;
+      const logicalPath = `${current.logicalPath.replace(/\/+$/, '')}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (current.depth < maxDepth) {
+          stack.push({ logicalPath, depth: current.depth + 1 });
+        }
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const info = await stat(workspacePath(logicalPath));
+      if (info.size <= 0 || info.size > maxWorkspaceFileReadBytes) continue;
+      files.push({
+        path: logicalPath,
+        logicalPath,
+        name: entry.name,
+        sizeBytes: info.size,
+        mtimeMs: info.mtimeMs,
+      });
+    }
+  }
+
+  return files.sort((left, right) => right.mtimeMs - left.mtimeMs);
+}
+
+function normalizeWorkspaceListRoot(root) {
+  const candidates = workspaceFileReadCandidates(root);
+  const preferred = candidates.find((candidate) => candidate.logicalPath === '.openclaw/workspace')
+    || candidates.find((candidate) => candidate.logicalPath.startsWith('.openclaw/workspace/'))
+    || candidates[0];
+  return preferred.logicalPath.replace(/\/+$/, '');
 }
 
 async function writeWorkspaceFile(name, content) {
@@ -1682,8 +1807,15 @@ async function resolveRuntimeRunOptions(options = {}) {
   }
 }
 
+async function ensureOpenClawCliStateDir() {
+  const stateDir = workspacePath('.xuanzhi/openclaw-cli-state');
+  await mkdir(stateDir, { recursive: true });
+  return stateDir;
+}
+
 function spawnOpenClawAgent(message, options = {}) {
   const { agentId, sessionKey } = resolveOpenClawRunOptions(options);
+  const cliStateDir = workspacePath('.xuanzhi/openclaw-cli-state');
   const args = [
     'agent',
     '--agent',
@@ -1697,14 +1829,15 @@ function spawnOpenClawAgent(message, options = {}) {
   return spawn('openclaw', args, {
     env: {
       ...process.env,
-      OPENCLAW_STATE_DIR: process.env.OPENCLAW_STATE_DIR ?? `${workspace}/.openclaw`,
+      OPENCLAW_STATE_DIR: cliStateDir,
       OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH ?? `${workspace}/config/openclaw.json`,
     },
     cwd: workspace,
   });
 }
 
-function runOpenClawAgent(message, options = {}) {
+async function runOpenClawAgent(message, options = {}) {
+  await ensureOpenClawCliStateDir();
   return new Promise((resolve) => {
     const child = spawnOpenClawAgent(message, options);
     let stdout = '';
@@ -2686,6 +2819,44 @@ async function handle(req, res) {
     return;
   }
 
+  if (req.method === 'POST' && url.pathname === '/agent/workspace-files/read') {
+    try {
+      const body = await readJson(req);
+      const file = await readWorkspaceAsset(body.path);
+
+      sendJson(res, 200, {
+        ok: true,
+        workspace,
+        file,
+      });
+    } catch (error) {
+      sendJson(res, 404, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/agent/workspace-files/list') {
+    try {
+      const body = await readJson(req);
+      const files = await listWorkspaceAssets(body);
+
+      sendJson(res, 200, {
+        ok: true,
+        workspace,
+        files,
+      });
+    } catch (error) {
+      sendJson(res, 400, {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/agent/configure') {
     const body = await readJson(req);
     const files = [
@@ -3020,6 +3191,7 @@ async function handle(req, res) {
       parentMessageId: fallbackParentMessageId,
       status: 'streaming',
     });
+    await ensureOpenClawCliStateDir();
     const child = spawnOpenClawAgent(bootstrappedMessage, runtimeOptions);
     let stdout = '';
     let stderr = '';

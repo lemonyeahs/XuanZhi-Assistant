@@ -44,6 +44,7 @@ services:
       XUANZHI_PUBLIC_BASE_URL: ${XUANZHI_PUBLIC_BASE_URL:-http://localhost:8080}
       XUANZHI_DEPLOYMENT_MODE: ${XUANZHI_DEPLOYMENT_MODE:-server}
       XUANZHI_DATA_DIR: /data
+      XUANZHI_FILE_ROOT: /data/.xuanzhi/workspaces
       XUANZHI_ACCOUNT_FILE: /data/.xuanzhi/accounts.json
       XUANZHI_AGENT_FILE: /data/.xuanzhi/agents.json
       OPENCLAW_WS_URL: ${OPENCLAW_WS_URL-}

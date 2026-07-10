@@ -904,6 +904,150 @@ describe('xuanzhi api with OpenClaw Gateway', () => {
     }
   });
 
+  it('imports only Sidecar workspace files changed during the current run', async () => {
+    type WorkspaceFileRecord = {
+      content: string;
+      mimeType: string;
+      mtimeMs: number;
+    };
+
+    const workspaceFiles = new Map<string, WorkspaceFileRecord>();
+    const oldMtimeMs = Date.now() - 60_000;
+    const runId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const currentFileName = `current-report-${runId}.md`;
+    const putWorkspaceFile = (
+      logicalPath: string,
+      content: string,
+      mtimeMs: number,
+      mimeType = 'text/markdown',
+    ) => {
+      workspaceFiles.set(logicalPath, { content, mimeType, mtimeMs });
+    };
+    const listWorkspaceFiles = () => [...workspaceFiles.entries()].map(([logicalPath, file]) => ({
+      path: logicalPath,
+      logicalPath,
+      name: logicalPath.split('/').at(-1) ?? logicalPath,
+      sizeBytes: Buffer.byteLength(file.content),
+      mtimeMs: file.mtimeMs,
+    }));
+    const resolveWorkspaceFile = (path: string) => {
+      const logicalPath = `.openclaw/workspace/${path
+        .replace(/^\/workspace\//, '')
+        .replace(/^\.openclaw\/workspace\//, '')}`;
+      return { logicalPath, file: workspaceFiles.get(logicalPath) };
+    };
+
+    putWorkspaceFile(`.openclaw/workspace/old-report-${runId}.md`, '# Old report', oldMtimeMs);
+    putWorkspaceFile('.openclaw/workspace/BOOTSTRAP.md', '# Boot', oldMtimeMs);
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/health') || url.endsWith('/agent/status')) {
+        return new Response(JSON.stringify({ ok: true, runtimeType: 'openclaw' }), { status: 200 });
+      }
+      if (url.endsWith('/agent/workspace-files/list')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          workspace: '/workspace',
+          files: listWorkspaceFiles(),
+        }), { status: 200 });
+      }
+      if (url.endsWith('/agent/workspace-files/read')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { path?: string };
+        const { logicalPath, file } = resolveWorkspaceFile(body.path ?? '');
+        if (!file) {
+          return new Response(JSON.stringify({ ok: false, error: 'not found' }), { status: 404 });
+        }
+        return new Response(JSON.stringify({
+          ok: true,
+          workspace: '/workspace',
+          file: {
+            path: logicalPath,
+            logicalPath,
+            name: logicalPath.split('/').at(-1),
+            content: file.content,
+            mimeType: file.mimeType,
+            sizeBytes: Buffer.byteLength(file.content),
+            mtimeMs: file.mtimeMs,
+          },
+        }), { status: 200 });
+      }
+      if (url.endsWith('/agent/chat/stream')) {
+        putWorkspaceFile(
+          `.openclaw/workspace/${currentFileName}`,
+          `# Current report ${runId}`,
+          Date.now() + 1_000,
+        );
+        putWorkspaceFile(
+          '.openclaw/workspace/openclaw-workspace-state.json',
+          '{"ok":true}',
+          Date.now() + 1_000,
+          'application/json',
+        );
+        const stream = new ReadableStream({
+          start(controller) {
+            const encoder = new TextEncoder();
+            controller.enqueue(encoder.encode(JSON.stringify({
+              type: 'final',
+              ok: true,
+              runtimeType: 'openclaw',
+              content: 'created current-report.md',
+              exitCode: 0,
+            }) + '\n'));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const sidecarApp = buildApp(testAppConfig({
+      runtime: {
+        defaultType: 'sidecar',
+        sidecarUrl: 'http://sidecar.local',
+        sidecarRequestTimeoutMs: 5_000,
+        provisionOnRegister: false,
+        startProvisionedContainers: true,
+      },
+    }));
+    await sidecarApp.ready();
+
+    try {
+      const registered = await sidecarApp.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: {
+          username: `scan${runId}`,
+          name: 'Sidecar Scan User',
+          password: 'dev-password',
+        },
+      });
+      expect(registered.statusCode).toBe(201);
+      const userA = registered.json<LoginResponse>();
+      const mainResponse = await sidecarApp.inject({
+        method: 'POST',
+        url: `/api/agents/${userA.agent?.id}/main-task`,
+        headers: { authorization: `Bearer ${userA.token}` },
+      });
+      expect(mainResponse.statusCode).toBe(200);
+      const task = mainResponse.json<Task>();
+
+      await sendUserMessage(sidecarApp, userA.token, task.id, 'create a current report');
+
+      await waitForCondition(async () => {
+        const response = await sidecarApp.inject({
+          method: 'GET',
+          url: `/api/tasks/${task.id}/file-assets`,
+          headers: { authorization: `Bearer ${userA.token}` },
+        });
+        expect(response.json<FileAsset[]>().map((file) => file.title)).toEqual([currentFileName]);
+      });
+    } finally {
+      await sidecarApp.close();
+    }
+  });
+
   it('prepares and starts a dedicated container on first chat when no shared sidecar is configured', async () => {
     let chatUrl = '';
     globalThis.fetch = vi.fn(async (input, init) => {
